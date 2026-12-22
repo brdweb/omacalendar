@@ -3371,6 +3371,31 @@ Item {
             pdfDlg.close()
         }
 
+        function test_task_editor_due_time_and_google_hint() {
+            const content = scene.Window.window.contentItem
+            const googleTaskEd = createTemporaryObject(taskEditorFactory, scene, {
+                "taskLists": [{"id": "l-local", "name": "Local",
+                               "capabilities": {"provider": "local"}},
+                              {"id": "l-google", "name": "Google",
+                               "capabilities": {"provider": "google"}}]
+            })
+            const googleSaved = createTemporaryObject(signalSpyFactory, testCase, {
+                "target": googleTaskEd, "signalName": "saveRequested"})
+            googleTaskEd.openNew("l-local", "2026-12-23", "")
+            tryCompare(googleTaskEd, "opened", true)
+            verify(!findChild(content, "taskGoogleLocalHint").visible)
+            findChild(content, "taskListBox").currentIndex = 1
+            verify(findChild(content, "taskGoogleLocalHint").visible)
+            findChild(content, "taskTitle").text = "Timed Google task"
+            const timeInput = findChild(content, "taskDueTimeInput")
+            verify(timeInput !== null)
+            timeInput.text = "3:30 pm"
+            timeInput.textEdited()
+            googleTaskEd.submit()
+            compare(googleSaved.count, 1)
+            verify(String(googleSaved.signalArguments[0][0].dueUtc || "").length > 0)
+        }
+
         function test_phase4_popover_palette_gotodate_and_quickadd() {
             const content = scene.Window.window.contentItem
             // EventPopover opens with inline Join/Edit actions.

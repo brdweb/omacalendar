@@ -48,6 +48,23 @@ QString escapeLike(const QString& input) {
   return out;
 }
 
+void mergeGoogleLocalFields(const Task& existing, Task* incoming) {
+  if (incoming == nullptr ||
+      incoming->rawFormat != QStringLiteral("google-tasks-json")) {
+    return;
+  }
+  if (!incoming->dueUtc.isValid() && incoming->dueDate.isValid() &&
+      existing.dueUtc.isValid() && incoming->dueDate == existing.dueDate) {
+    incoming->dueUtc = existing.dueUtc;
+  }
+  if (incoming->priority == 0 && existing.priority > 0) {
+    incoming->priority = existing.priority;
+  }
+  if (incoming->recurrenceRule.isEmpty() && !existing.recurrenceRule.isEmpty()) {
+    incoming->recurrenceRule = existing.recurrenceRule;
+  }
+}
+
 TaskReminderJob taskReminderFromQuery(const QSqlQuery& query) {
   TaskReminderJob reminder;
   reminder.id = query.value(QStringLiteral("id")).toLongLong();
@@ -970,7 +987,8 @@ bool Database::applyRemoteTasks(const QString& listId, const QList<Task>& remote
     seen.insert(incoming.remoteId);
     QSqlQuery existing(m_database);
     existing.prepare(
-        QStringLiteral("SELECT id, etag, pending_operation FROM tasks "
+        QStringLiteral("SELECT id, etag, pending_operation, due_date, due_utc, "
+                       "priority, recurrence_rule FROM tasks "
                        "WHERE list_id=? AND remote_id=?"));
     existing.addBindValue(listId);
     existing.addBindValue(incoming.remoteId);
@@ -983,6 +1001,15 @@ bool Database::applyRemoteTasks(const QString& listId, const QList<Task>& remote
          (!incoming.etag.isEmpty() && existing.value(1).toString() == incoming.etag))) {
       // A local write is still owed, or nothing changed.
       continue;
+    }
+    Task merged = incoming;
+    if (known) {
+      Task prior;
+      prior.dueDate = QDate::fromString(existing.value(3).toString(), Qt::ISODate);
+      prior.dueUtc = dateTimeFromIso(existing.value(4).toString());
+      prior.priority = existing.value(5).toInt();
+      prior.recurrenceRule = existing.value(6).toString();
+      mergeGoogleLocalFields(prior, &merged);
     }
     QSqlQuery write(m_database);
     if (known) {
@@ -1002,37 +1029,35 @@ bool Database::applyRemoteTasks(const QString& listId, const QList<Task>& remote
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)
       )SQL"));
     }
-    write.addBindValue(nonNull(incoming.uid));
-    write.addBindValue(nonNull(incoming.etag));
-    write.addBindValue(nonNull(incoming.title));
-    write.addBindValue(nonNull(incoming.notes));
-    write.addBindValue(incoming.dueDate.isValid()
-                           ? incoming.dueDate.toString(Qt::ISODate)
-                           : QStringLiteral(""));
-    write.addBindValue(isoUtc(incoming.dueUtc));
-    write.addBindValue(incoming.completed);
-    write.addBindValue(isoUtc(incoming.completedAt));
-    write.addBindValue(incoming.priority);
-    write.addBindValue(nonNull(incoming.recurrenceRule));
-    write.addBindValue(nonNull(incoming.parentId));
-    write.addBindValue(nonNull(incoming.position));
-    write.addBindValue(nonNull(incoming.rawPayload));
-    write.addBindValue(nonNull(incoming.rawFormat));
-    write.addBindValue(incoming.updatedAt.isValid() ? isoUtc(incoming.updatedAt) : now);
+    write.addBindValue(nonNull(merged.uid));
+    write.addBindValue(nonNull(merged.etag));
+    write.addBindValue(nonNull(merged.title));
+    write.addBindValue(nonNull(merged.notes));
+    write.addBindValue(merged.dueDate.isValid() ? merged.dueDate.toString(Qt::ISODate)
+                                                : QStringLiteral(""));
+    write.addBindValue(isoUtc(merged.dueUtc));
+    write.addBindValue(merged.completed);
+    write.addBindValue(isoUtc(merged.completedAt));
+    write.addBindValue(merged.priority);
+    write.addBindValue(nonNull(merged.recurrenceRule));
+    write.addBindValue(nonNull(merged.parentId));
+    write.addBindValue(nonNull(merged.position));
+    write.addBindValue(nonNull(merged.rawPayload));
+    write.addBindValue(nonNull(merged.rawFormat));
+    write.addBindValue(merged.updatedAt.isValid() ? isoUtc(merged.updatedAt) : now);
     const QString storedTaskId = known ? existing.value(0).toString() : newUuid();
     if (known) {
       write.addBindValue(storedTaskId);
     } else {
       write.addBindValue(storedTaskId);
       write.addBindValue(listId);
-      write.addBindValue(incoming.remoteId);
-      write.addBindValue(incoming.createdAt.isValid() ? isoUtc(incoming.createdAt)
-                                                      : now);
+      write.addBindValue(merged.remoteId);
+      write.addBindValue(merged.createdAt.isValid() ? isoUtc(merged.createdAt) : now);
     }
     if (!write.exec()) {
       return fail(write, QStringLiteral("store remote task"));
     }
-    Task synced = incoming;
+    Task synced = merged;
     synced.id = storedTaskId;
     synced.listId = listId;
     if (!rebuildTaskReminderJobs(synced, errorMessage)) {
@@ -1086,7 +1111,8 @@ bool Database::completeTaskWrite(const QString& taskId, const qint64 sentRevisio
                                  const Task* uploaded, QString* errorMessage) {
   QSqlQuery current(m_database);
   current.prepare(
-      QStringLiteral("SELECT pending_operation, local_revision FROM tasks WHERE id=?"));
+      QStringLiteral("SELECT pending_operation, local_revision, list_id, due_date, "
+                     "due_utc, priority, recurrence_rule FROM tasks WHERE id=?"));
   current.addBindValue(taskId);
   if (!current.exec()) {
     setError(errorMessage, sqlError(current, QStringLiteral("find sent task")));
@@ -1097,6 +1123,12 @@ bool Database::completeTaskWrite(const QString& taskId, const qint64 sentRevisio
   }
   const QString operation = current.value(0).toString();
   const bool editedSince = current.value(1).toLongLong() != sentRevision;
+  const QString listId = current.value(2).toString();
+  Task prior;
+  prior.dueDate = QDate::fromString(current.value(3).toString(), Qt::ISODate);
+  prior.dueUtc = dateTimeFromIso(current.value(4).toString());
+  prior.priority = current.value(5).toInt();
+  prior.recurrenceRule = current.value(6).toString();
   QSqlQuery write(m_database);
   if (operation == QStringLiteral("remove") && !editedSince) {
     write.prepare(QStringLiteral("DELETE FROM tasks WHERE id=?"));
@@ -1124,24 +1156,31 @@ bool Database::completeTaskWrite(const QString& taskId, const qint64 sentRevisio
     return false;
   }
   if (uploaded != nullptr && !editedSince && operation != QStringLiteral("remove")) {
+    Task merged = *uploaded;
+    mergeGoogleLocalFields(prior, &merged);
     QSqlQuery fields(m_database);
     fields.prepare(QStringLiteral(R"SQL(
       UPDATE tasks SET title=?, notes=?, due_date=?, due_utc=?, completed=?,
         completed_at=?, priority=?, recurrence_rule=? WHERE id=?
     )SQL"));
-    fields.addBindValue(nonNull(uploaded->title));
-    fields.addBindValue(nonNull(uploaded->notes));
-    fields.addBindValue(uploaded->dueDate.isValid()
-                            ? uploaded->dueDate.toString(Qt::ISODate)
-                            : QStringLiteral(""));
-    fields.addBindValue(isoUtc(uploaded->dueUtc));
-    fields.addBindValue(uploaded->completed);
-    fields.addBindValue(isoUtc(uploaded->completedAt));
-    fields.addBindValue(uploaded->priority);
-    fields.addBindValue(nonNull(uploaded->recurrenceRule));
+    fields.addBindValue(nonNull(merged.title));
+    fields.addBindValue(nonNull(merged.notes));
+    fields.addBindValue(merged.dueDate.isValid() ? merged.dueDate.toString(Qt::ISODate)
+                                                 : QStringLiteral(""));
+    fields.addBindValue(isoUtc(merged.dueUtc));
+    fields.addBindValue(merged.completed);
+    fields.addBindValue(isoUtc(merged.completedAt));
+    fields.addBindValue(merged.priority);
+    fields.addBindValue(nonNull(merged.recurrenceRule));
     fields.addBindValue(taskId);
     if (!fields.exec()) {
       setError(errorMessage, sqlError(fields, QStringLiteral("record uploaded task")));
+      return false;
+    }
+    merged.id = taskId;
+    merged.listId = listId;
+    merged.deleted = false;
+    if (!rebuildTaskReminderJobs(merged, errorMessage)) {
       return false;
     }
   }

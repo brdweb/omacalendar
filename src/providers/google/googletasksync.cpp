@@ -322,7 +322,12 @@ void GoogleTaskSync::recordWrite(const std::shared_ptr<Job>& job, const Task& ta
     m_database->completeTaskWrite(task.id, task.localRevision, task.remoteId, {}, {},
                                   {}, nullptr, &error);
   } else {
-    const Task uploaded = taskFromGoogleJson(response.body);
+    Task uploaded = taskFromGoogleJson(response.body);
+    if (task.dueUtc.isValid() && uploaded.dueDate == task.dueDate) {
+      uploaded.dueUtc = task.dueUtc;
+    }
+    uploaded.priority = task.priority;
+    uploaded.recurrenceRule = task.recurrenceRule;
     m_database->completeTaskWrite(
         task.id, task.localRevision,
         uploaded.remoteId.isEmpty() ? task.remoteId : uploaded.remoteId, uploaded.etag,
