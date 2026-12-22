@@ -359,6 +359,10 @@ class AppController final : public QObject {
   void openIcsImportRequested(const QUrl& file);
   void openIcsSubscriptionRequested(const QUrl& url);
   void openSectionRequested(const QString& section);
+  void openQuickAddRequested();
+  void openSearchRequested(const QString& query);
+  void openDateRequested(const QDate& date);
+  void openViewRequested(const QString& view);
   void windowActivationRequested();
 
  private:

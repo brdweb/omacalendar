@@ -9,9 +9,84 @@ omacalendarctl \- command-line client for the OmaCalendar service
 .br
 .B omacalendarctl
 .RI [ options ]
-.BR today " | " agenda " [" \-\-days
-.IR N "] | " add
-.IR TEXT " | " sync " | " methods
+.BR today " | " next " [" \-\-days
+.IR N "] | " agenda " [" \-\-days
+.IR N "] | " status " | " invitations " | " sync " | " methods
+.br
+.B omacalendarctl
+.RI [ options ]
+.BI add " TEXT"
+.RB [ \-\-calendar
+.IR ID ]
+.RB [ \-\-no\-reminder ]
+.br
+.B omacalendarctl
+.RI [ options ]
+.BI search " QUERY"
+.RB [ \-\-attendee
+.IR EMAIL ]
+.RB [ \-\-from
+.IR ISO ]
+.RB [ \-\-to
+.IR ISO ]
+.RB [ \-\-limit
+.IR N ]
+.br
+.B omacalendarctl
+.RI [ options ]
+.BR tasks
+.RB [ \-\-all ]
+.RB [ \-\-list
+.IR ID ]
+.RB [ \-\-query
+.IR TEXT ]
+.br
+.B omacalendarctl
+.RI [ options ]
+.BI task\-add " TITLE"
+.RB [ \-\-list
+.IR ID ]
+.RB [ \-\-due
+.IR YYYY\-MM\-DD ]
+.RB [ \-\-time
+.IR HH:MM ]
+.RB [ \-\-priority
+.IR 0\-9 ]
+.RB [ \-\-repeat
+.IR RRULE ]
+.RB [ \-\-notes
+.IR TEXT ]
+.br
+.B omacalendarctl
+.RI [ options ]
+.BI task\-done " ID"
+.RB [ \-\-reopen ]
+.br
+.B omacalendarctl
+.RI [ options ]
+.BI rsvp " EVENT_ID " accept|tentative|decline
+.RB [ \-\-scope
+.IR series|occurrence ]
+.RB [ \-\-recurrence\-id
+.IR ID ]
+.br
+.B omacalendarctl
+.RI [ options ]
+.BI import " FILE"
+.RB [ \-\-calendar
+.IR ID ]
+.RB [ \-\-duplicates
+.IR skip|copy|replace ]
+.br
+.B omacalendarctl
+.RI [ options ]
+.BI export " FILE"
+.RB [ \-\-calendar
+.IR ID ]
+.RB [ \-\-from
+.IR YYYY\-MM\-DD ]
+.RB [ \-\-to
+.IR YYYY\-MM\-DD ]
 .br
 .B omacalendarctl
 .RI [ options ]
@@ -34,6 +109,11 @@ on standard error and the exit status is 1. The methods are documented in
 .B today
 List today's events in the display time zone.
 .TP
+.B next
+Show the next upcoming timed event within
+.B \-\-days
+days (default 30).
+.TP
 .B agenda
 List events from today for
 .B \-\-days
@@ -41,11 +121,76 @@ days (default 7).
 .TP
 .BI add " TEXT"
 Create an event from quick-add text such as
-.IR "Lunch with Sam fri 12:30 @ Cafe" .
-Text without a time creates an all-day event. The event goes to the default
-calendar unless
+.IR "Lunch with Sam fri 12:30 #Work !15m @ Cafe" .
+Text without a time creates an all-day event. Calendar hints
+.RI ( #name )
+and reminder overrides
+.RI ( !15m )
+are supported; otherwise the default calendar and default reminder apply unless
 .B \-\-calendar
-names one.
+or
+.B \-\-no\-reminder
+is given.
+.TP
+.BI search " QUERY"
+Search cached events, optionally filtered with
+.BR \-\-attendee ,
+.BR \-\-from ,
+.BR \-\-to ,
+and
+.BR \-\-limit .
+.TP
+.B tasks
+List open tasks, or all tasks with
+.BR \-\-all .
+Filter by list with
+.B \-\-list
+or text with
+.BR \-\-query .
+.TP
+.BI task\-add " TITLE"
+Create a task with optional
+.BR \-\-list ,
+.BR \-\-due ,
+.BR \-\-time ,
+.BR \-\-priority ,
+.BR \-\-repeat ,
+and
+.BR \-\-notes .
+.TP
+.BI task\-done " ID"
+Mark a task completed, or reopen it with
+.BR \-\-reopen .
+.TP
+.B invitations
+List pending invitations.
+.TP
+.BI rsvp " EVENT_ID CHOICE"
+Respond to an invitation
+.RI ( accept ", " tentative ", or " decline ).
+Use
+.B \-\-scope
+and
+.B \-\-recurrence\-id
+to respond to one occurrence of a recurring event.
+.TP
+.B status
+Show service health, sync state, conflicts, and pending operations.
+.TP
+.BI import " FILE"
+Import events from an
+.I .ics
+file into the default calendar or
+.BR \-\-calendar .
+.TP
+.BI export " FILE"
+Export events to an
+.I .ics
+file, optionally scoped by
+.BR \-\-calendar ,
+.BR \-\-from ,
+and
+.BR \-\-to .
 .TP
 .B sync
 Sync every account and wait for it to finish (default timeout 120 seconds).
@@ -86,11 +231,100 @@ Print a command's result as JSON instead of text.
 .BI \-\-days " N"
 Number of days for
 .B agenda
-(1 to 366).
+(default 7) or
+.B next
+(default 30), from 1 to 366.
 .TP
 .BI \-\-calendar " ID"
 Calendar for
-.BR add .
+.BR add ,
+.BR import ,
+or
+.BR export .
+.TP
+.B \-\-no\-reminder
+For
+.BR add :
+do not apply the default reminder.
+.TP
+.BI \-\-attendee " EMAIL"
+For
+.BR search :
+filter by attendee email.
+.TP
+.BI \-\-from " ISO"
+Start date or timestamp bound for
+.B search
+or
+.BR export .
+.TP
+.BI \-\-to " ISO"
+End date or timestamp bound for
+.B search
+or
+.BR export .
+.TP
+.BI \-\-limit " N"
+Maximum results for
+.B search
+(default 50, capped at 200).
+.TP
+.B \-\-all
+For
+.BR tasks :
+include completed tasks.
+.TP
+.BI \-\-list " ID"
+Task list ID for
+.B tasks
+or
+.BR task\-add .
+.TP
+.BI \-\-query " TEXT"
+Filter
+.B tasks
+by text.
+.TP
+.BI \-\-due " YYYY\-MM\-DD"
+Due date for
+.BR task\-add .
+.TP
+.BI \-\-time " HH:MM"
+Due time for
+.B task\-add
+(requires
+.BR \-\-due ).
+.TP
+.BI \-\-priority " 0\-9"
+Priority for
+.BR task\-add .
+.TP
+.BI \-\-repeat " RRULE"
+Recurrence rule string for
+.BR task\-add .
+.TP
+.BI \-\-notes " TEXT"
+Notes text for
+.BR task\-add .
+.TP
+.B \-\-reopen
+For
+.BR task\-done :
+mark the task open instead of completed.
+.TP
+.BI \-\-scope " SCOPE"
+Recurrence scope for
+.B rsvp
+.RI ( series " or " occurrence ).
+.TP
+.BI \-\-recurrence\-id " ID"
+Occurrence ID for
+.BR rsvp .
+.TP
+.BI \-\-duplicates " POLICY"
+Duplicate policy for
+.B import
+.RI ( skip ", " copy ", or " replace ).
 .TP
 .BI \-\-copy\-to " PATH"
 For
@@ -106,8 +340,13 @@ Print a usage summary.
 .SH EXAMPLES
 .nf
 omacalendarctl today
+omacalendarctl next
 omacalendarctl agenda \-\-days 14
-omacalendarctl add "Dentist tue 9:30 for 45 min"
+omacalendarctl add "Dentist tue 9:30 for 45 min #Personal !30m"
+omacalendarctl search "dentist" \-\-limit 10
+omacalendarctl task\-add "Buy milk" \-\-due 2026\-11\-10 \-\-time 18:00
+omacalendarctl status
+omacalendarctl export ~/calendar.ics \-\-from 2026\-01\-01 \-\-to 2026\-12\-31
 omacalendarctl backup \-\-copy\-to ~/Backups/
 omacalendarctl system.info
 omacalendarctl \-\-watch system.subscribe '{"topics":["events"]}'

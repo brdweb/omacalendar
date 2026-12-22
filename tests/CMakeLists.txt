@@ -329,6 +329,13 @@ add_test(NAME daemon_contract_test
 )
 set_tests_properties(daemon_contract_test PROPERTIES TIMEOUT 60)
 
+add_test(NAME mcp_server_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/scripts/tests/test_mcp.py
+    --daemon $<TARGET_FILE:omacalendard>
+)
+set_tests_properties(mcp_server_test PROPERTIES TIMEOUT 60)
+
 if(TARGET Qt6::qmltestrunner)
   set(OMACALENDAR_QML_SMOKE_INPUT "${CMAKE_CURRENT_SOURCE_DIR}/qml")
   set(OMACALENDAR_QML_SMOKE_IMPORTS "${OMACALENDAR_QML_SMOKE_INPUT}/imports")

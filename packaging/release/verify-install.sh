@@ -9,6 +9,7 @@ fi
 staged_root=${1%/}
 required_paths=(
   usr/bin/omacalendar
+  usr/bin/omacalendar-mcp
   usr/bin/omacalendar-widgetctl
   usr/bin/omacalendarctl
   usr/bin/omacalendard
@@ -43,7 +44,7 @@ if ! cmp -s "${staged_root}/usr/share/licenses/omacalendar/LICENSE" \
   exit 1
 fi
 
-for binary in omacalendar omacalendar-widgetctl omacalendarctl omacalendard; do
+for binary in omacalendar omacalendar-mcp omacalendar-widgetctl omacalendarctl omacalendard; do
   if [[ ! -x "${staged_root}/usr/bin/${binary}" ]]; then
     echo "installed binary is not executable: usr/bin/${binary}" >&2
     exit 1

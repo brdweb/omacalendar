@@ -1289,10 +1289,30 @@ ApplicationWindow {
             editor.openExisting(draft)
         }
         function onOpenSectionRequested(section) {
-            if (section === "invitations")
+            if (section === "tasks")
+                window.openTasks()
+            else if (section === "invitations" || section === "conflicts"
+                     || section === "reminders" || section === "sync"
+                     || section === "search")
                 window.openActivity(section)
+            else if (section === "accounts")
+                settingsDrawer.openAccounts()
             else
                 settingsDrawer.open()
+        }
+        function onOpenQuickAddRequested() {
+            quickAdd.openEmpty()
+        }
+        function onOpenSearchRequested(query) {
+            window.openActivity("search")
+            if (query && query.length > 0)
+                window.search(query, {})
+        }
+        function onOpenDateRequested(dateValue) {
+            window.selectDate(dateValue)
+        }
+        function onOpenViewRequested(viewName) {
+            window.setView(viewName)
         }
         function onWindowActivationRequested() {
             window.showNormal()

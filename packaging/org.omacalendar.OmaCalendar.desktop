@@ -11,8 +11,20 @@ Categories=Office;Calendar;
 Keywords=calendar;agenda;caldav;google;ics;
 MimeType=text/calendar;x-scheme-handler/omacalendar;x-scheme-handler/webcal;x-scheme-handler/webcals;
 StartupNotify=true
-Actions=NewEvent;
+Actions=NewEvent;QuickAdd;Tasks;Today;
 
 [Desktop Action NewEvent]
 Name=New Event
 Exec=omacalendar omacalendar://create
+
+[Desktop Action QuickAdd]
+Name=Quick Add
+Exec=omacalendar omacalendar://quick-add
+
+[Desktop Action Tasks]
+Name=Tasks
+Exec=omacalendar omacalendar://tasks
+
+[Desktop Action Today]
+Name=Go to Today
+Exec=omacalendar omacalendar://date/today

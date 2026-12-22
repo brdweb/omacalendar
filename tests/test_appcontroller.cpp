@@ -491,6 +491,7 @@ class AppControllerTest final : public QObject {
   void tasksLoadRefreshAndMutate();
   void subscriptionFallsBackWithoutTasks();
   void remindersLazyLoadIcsAndTaskListActions();
+  void deepLinksRouteNewSectionsAndActions();
 
  private:
   QTemporaryDir m_xdgRoot;
@@ -2122,6 +2123,42 @@ void AppControllerTest::remindersLazyLoadIcsAndTaskListActions() {
   controller.removeLocalTaskList(QStringLiteral("custom-1"));
   controller.moveTask(QStringLiteral("t1"), QStringLiteral("custom-1"));
   QTRY_VERIFY(daemon.mutations().size() >= 6);
+}
+
+void AppControllerTest::deepLinksRouteNewSectionsAndActions() {
+  AppController controller;
+  QSignalSpy sectionSpy(&controller, &AppController::openSectionRequested);
+  QSignalSpy quickAddSpy(&controller, &AppController::openQuickAddRequested);
+  QSignalSpy searchSpy(&controller, &AppController::openSearchRequested);
+  QSignalSpy dateSpy(&controller, &AppController::openDateRequested);
+  QSignalSpy viewSpy(&controller, &AppController::openViewRequested);
+
+  controller.handleDeepLink(QUrl(QStringLiteral("omacalendar://quick-add")));
+  controller.handleDeepLink(QUrl(QStringLiteral("omacalendar://tasks")));
+  controller.handleDeepLink(QUrl(QStringLiteral("omacalendar://reminders")));
+  controller.handleDeepLink(QUrl(QStringLiteral("omacalendar://date/2027-03-15")));
+  controller.handleDeepLink(QUrl(QStringLiteral("omacalendar://date/today")));
+  controller.handleDeepLink(QUrl(QStringLiteral("omacalendar://search?q=dentist")));
+  controller.handleDeepLink(QUrl(QStringLiteral("omacalendar://view/week")));
+
+  QCOMPARE(quickAddSpy.count(), 1);
+  QCOMPARE(sectionSpy.count(), 2);
+  QCOMPARE(sectionSpy.at(0).at(0).toString(), QStringLiteral("tasks"));
+  QCOMPARE(sectionSpy.at(1).at(0).toString(), QStringLiteral("reminders"));
+  QCOMPARE(dateSpy.count(), 2);
+  QCOMPARE(dateSpy.at(0).at(0).toDate(), QDate(2027, 3, 15));
+  QCOMPARE(dateSpy.at(1).at(0).toDate(), QDate::currentDate());
+  QCOMPARE(searchSpy.count(), 1);
+  QCOMPARE(searchSpy.at(0).at(0).toString(), QStringLiteral("dentist"));
+  QCOMPARE(viewSpy.count(), 1);
+  QCOMPARE(viewSpy.at(0).at(0).toString(), QStringLiteral("week"));
+
+  controller.handleDeepLink(QUrl(QStringLiteral("omacalendar://date/bad")));
+  QVERIFY(!controller.lastError().isEmpty());
+  controller.handleDeepLink(QUrl(QStringLiteral("omacalendar://view/bad")));
+  QVERIFY(!controller.lastError().isEmpty());
+  QCOMPARE(dateSpy.count(), 2);
+  QCOMPARE(viewSpy.count(), 1);
 }
 
 #include "test_appcontroller.moc"

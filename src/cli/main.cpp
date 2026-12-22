@@ -39,7 +39,23 @@ constexpr int kAgendaLimit = 500;
 const char* const kUsage =
     "Usage:\n"
     "  omacalendarctl [options] <method> [json_params | -]\n"
-    "  omacalendarctl [options] today | agenda [--days N] | add TEXT | sync | methods\n"
+    "  omacalendarctl [options] today | next [--days N] | agenda [--days N]\n"
+    "  omacalendarctl [options] add TEXT [--calendar ID] [--no-reminder]\n"
+    "  omacalendarctl [options] search QUERY [--attendee EMAIL] [--from ISO] [--to "
+    "ISO] "
+    "[--limit N]\n"
+    "  omacalendarctl [options] tasks [--all] [--list ID] [--query Q]\n"
+    "  omacalendarctl [options] task-add TITLE [--list ID] [--due YYYY-MM-DD] [--time "
+    "HH:MM] [--priority 0-9] [--repeat RRULE] [--notes TEXT]\n"
+    "  omacalendarctl [options] task-done ID [--reopen]\n"
+    "  omacalendarctl [options] invitations\n"
+    "  omacalendarctl [options] rsvp EVENT_ID <accept|tentative|decline> [--scope "
+    "series|occurrence] [--recurrence-id ID]\n"
+    "  omacalendarctl [options] status | sync | methods\n"
+    "  omacalendarctl [options] import FILE [--calendar ID] [--duplicates "
+    "skip|copy|replace]\n"
+    "  omacalendarctl [options] export FILE [--calendar ID] [--from YYYY-MM-DD] [--to "
+    "YYYY-MM-DD]\n"
     "  omacalendarctl [options] backup [--copy-to PATH]\n"
     "\n"
     "Raw mode sends one IPC method (see docs/IPC.md) and prints the response\n"
@@ -49,9 +65,19 @@ const char* const kUsage =
     "\n"
     "Commands:\n"
     "  today            List today's events.\n"
+    "  next             Show the next upcoming event within --days (default 30).\n"
     "  agenda           List events from today for --days days (default 7).\n"
     "  add TEXT         Create an event from quick-add text, e.g.\n"
-    "                   \"Lunch with Sam fri 12:30 @ Cafe\".\n"
+    "                   \"Lunch with Sam fri 12:30 #Work !15m @ Cafe\".\n"
+    "  search QUERY     Search cached events.\n"
+    "  tasks            List open tasks (or all tasks with --all).\n"
+    "  task-add TITLE   Create a task.\n"
+    "  task-done ID     Mark a task completed (or open with --reopen).\n"
+    "  invitations      List pending invitations.\n"
+    "  rsvp ID CHOICE   Respond to an invitation (accept|tentative|decline).\n"
+    "  status           Show health, sync state, conflicts, and pending operations.\n"
+    "  import FILE      Import an .ics file.\n"
+    "  export FILE      Export events to an .ics file.\n"
     "  sync             Sync every account and wait for the result.\n"
     "  methods          List the IPC methods the service supports.\n"
     "  backup           Save a copy of the calendar database in the data\n"
@@ -354,8 +380,51 @@ int runAgenda(Session& session, const int days, const bool json, const int timeo
   return 0;
 }
 
+QString resolveCalendarByHint(Session& session, const QString& hint,
+                              const int timeoutMs) {
+  if (hint.isEmpty()) {
+    return {};
+  }
+  const auto result = session.call(QStringLiteral("calendars.list"), {}, timeoutMs);
+  if (!result) {
+    return {};
+  }
+  const QJsonArray calendars =
+      result->toObject().value(QStringLiteral("calendars")).toArray();
+  for (const QJsonValue& item : calendars) {
+    const QJsonObject cal = item.toObject();
+    if (!cal.value(QStringLiteral("readOnly")).toBool() &&
+        cal.value(QStringLiteral("enabled")).toBool(true) &&
+        cal.value(QStringLiteral("name"))
+                .toString()
+                .compare(hint, Qt::CaseInsensitive) == 0) {
+      return cal.value(QStringLiteral("id")).toString();
+    }
+  }
+  return {};
+}
+
+int defaultReminderMinutes(Session& session, const bool allDay, const int timeoutMs) {
+  const QString key = allDay ? QStringLiteral("defaultAllDayReminderMinutes")
+                             : QStringLiteral("defaultReminderMinutes");
+  const auto result = session.call(
+      QStringLiteral("settings.get"),
+      {{QStringLiteral("key"), key}, {QStringLiteral("fallback"), 15}}, timeoutMs);
+  if (!result) {
+    return 15;
+  }
+  const QJsonValue value = result->toObject().value(QStringLiteral("value"));
+  if (value.isString() &&
+      value.toString().compare(QStringLiteral("none"), Qt::CaseInsensitive) == 0) {
+    return -1;
+  }
+  const int minutes = value.toInt(15);
+  return minutes >= 0 ? minutes : -1;
+}
+
 int runAdd(Session& session, const QString& text, const QString& calendarOption,
-           const bool json, const int timeoutMs, QTextStream& out, QTextStream& err) {
+           const bool noReminder, const bool json, const int timeoutMs,
+           QTextStream& out, QTextStream& err) {
   const QString zoneId = displayZoneId(session, timeoutMs);
   const QTimeZone zone(zoneId.toUtf8());
   const QDate today = QDateTime::currentDateTime(zone).date();
@@ -366,6 +435,9 @@ int runAdd(Session& session, const QString& text, const QString& calendarOption,
     return 1;
   }
   QString calendarId = calendarOption;
+  if (calendarId.isEmpty() && !draft.calendarHint.isEmpty()) {
+    calendarId = resolveCalendarByHint(session, draft.calendarHint, timeoutMs);
+  }
   if (calendarId.isEmpty()) {
     const auto result =
         session.call(QStringLiteral("settings.get"),
@@ -376,13 +448,25 @@ int runAdd(Session& session, const QString& text, const QString& calendarOption,
                         : QStringLiteral("local-default");
   }
   const QDate date = draft.date.isValid() ? draft.date : today;
+  const bool isAllDay = draft.allDay || draft.startMinute < 0;
   QJsonObject event{
       {QStringLiteral("calendarId"), calendarId},
       {QStringLiteral("summary"), draft.title.trimmed()},
       {QStringLiteral("location"), draft.location},
       {QStringLiteral("recurrenceRule"), draft.recurrenceRule},
   };
-  if (draft.allDay || draft.startMinute < 0) {
+  if (!noReminder) {
+    const int rem = draft.reminderMinutes >= 0
+                        ? draft.reminderMinutes
+                        : defaultReminderMinutes(session, isAllDay, timeoutMs);
+    if (rem >= 0) {
+      event.insert(
+          QStringLiteral("reminders"),
+          QJsonArray{QJsonObject{{QStringLiteral("method"), QStringLiteral("popup")},
+                                 {QStringLiteral("minutes"), rem}}});
+    }
+  }
+  if (isAllDay) {
     const QDate endDate =
         draft.allDay && draft.endDate.isValid() ? draft.endDate : date.addDays(1);
     event.insert(QStringLiteral("allDay"), true);
@@ -428,6 +512,414 @@ int runAdd(Session& session, const QString& text, const QString& calendarOption,
                .toString(QStringLiteral("HH:mm"));
   }
   out << Qt::endl;
+  return 0;
+}
+
+int runNext(Session& session, const int days, const bool json, const int timeoutMs,
+            QTextStream& out, QTextStream& err) {
+  const QString zoneId = displayZoneId(session, timeoutMs);
+  const QTimeZone zone(zoneId.toUtf8());
+  const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
+  const QDateTime endUtc = nowUtc.addDays(days);
+  QJsonObject error;
+  const auto result = session.call(QStringLiteral("events.list"),
+                                   {{QStringLiteral("start"), isoUtc(nowUtc)},
+                                    {QStringLiteral("end"), isoUtc(endUtc)},
+                                    {QStringLiteral("offset"), 0},
+                                    {QStringLiteral("limit"), kAgendaLimit}},
+                                   timeoutMs, nullptr, &error);
+  if (!result) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  const QJsonArray events =
+      result->toObject().value(QStringLiteral("events")).toArray();
+  QJsonObject chosen;
+  QDateTime bestStart;
+  for (const QJsonValue& item : events) {
+    const QJsonObject ev = item.toObject();
+    if (ev.value(QStringLiteral("deleted")).toBool() ||
+        ev.value(QStringLiteral("allDay")).toBool()) {
+      continue;
+    }
+    const QDateTime start = QDateTime::fromString(
+        ev.value(QStringLiteral("startUtc")).toString(), Qt::ISODateWithMs);
+    if (start.isValid() && start >= nowUtc &&
+        (!bestStart.isValid() || start < bestStart)) {
+      bestStart = start;
+      chosen = ev;
+    }
+  }
+  if (json) {
+    printJson(QJsonObject{{QStringLiteral("event"),
+                           chosen.isEmpty() ? QJsonValue::Null : QJsonValue(chosen)}},
+              out);
+    return 0;
+  }
+  if (chosen.isEmpty()) {
+    out << "No upcoming timed events in the next " << days << " days." << Qt::endl;
+    return 0;
+  }
+  const QDateTime localStart = bestStart.toTimeZone(zone);
+  out << localStart.toString(QStringLiteral("yyyy-MM-dd HH:mm")) << "  "
+      << chosen.value(QStringLiteral("summary")).toString() << Qt::endl;
+  return 0;
+}
+
+int runSearch(Session& session, const QString& query, const QString& attendee,
+              const QString& fromIso, const QString& toIso, const int limit,
+              const bool json, const int timeoutMs, QTextStream& out,
+              QTextStream& err) {
+  QJsonObject params{{QStringLiteral("query"), query},
+                     {QStringLiteral("limit"), std::clamp(limit, 1, 200)}};
+  if (!attendee.isEmpty()) {
+    params.insert(QStringLiteral("attendee"), attendee);
+  }
+  if (!fromIso.isEmpty()) {
+    params.insert(QStringLiteral("start"), fromIso);
+  }
+  if (!toIso.isEmpty()) {
+    params.insert(QStringLiteral("end"), toIso);
+  }
+  QJsonObject error;
+  const auto result =
+      session.call(QStringLiteral("events.search"), params, timeoutMs, nullptr, &error);
+  if (!result) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  if (json) {
+    printJson(*result, out);
+    return 0;
+  }
+  const QJsonArray events =
+      result->toObject().value(QStringLiteral("events")).toArray();
+  if (events.isEmpty()) {
+    out << "No matching events." << Qt::endl;
+    return 0;
+  }
+  for (const QJsonValue& item : events) {
+    const QJsonObject ev = item.toObject();
+    const QString when = ev.value(QStringLiteral("allDay")).toBool()
+                             ? ev.value(QStringLiteral("startDate")).toString()
+                             : ev.value(QStringLiteral("startUtc")).toString();
+    out << when << "  " << ev.value(QStringLiteral("summary")).toString() << "  ("
+        << ev.value(QStringLiteral("id")).toString() << ")" << Qt::endl;
+  }
+  return 0;
+}
+
+int runTasks(Session& session, const bool includeCompleted, const QString& listId,
+             const QString& query, const bool json, const int timeoutMs,
+             QTextStream& out, QTextStream& err) {
+  QJsonObject params{{QStringLiteral("includeCompleted"), includeCompleted},
+                     {QStringLiteral("limit"), 500}};
+  if (!listId.isEmpty()) {
+    params.insert(QStringLiteral("listIds"), QJsonArray{listId});
+  }
+  if (!query.isEmpty()) {
+    params.insert(QStringLiteral("query"), query);
+  }
+  QJsonObject error;
+  const auto result =
+      session.call(QStringLiteral("tasks.list"), params, timeoutMs, nullptr, &error);
+  if (!result) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  if (json) {
+    printJson(*result, out);
+    return 0;
+  }
+  const QJsonArray tasks = result->toObject().value(QStringLiteral("tasks")).toArray();
+  if (tasks.isEmpty()) {
+    out << "No tasks." << Qt::endl;
+    return 0;
+  }
+  for (const QJsonValue& item : tasks) {
+    const QJsonObject task = item.toObject();
+    out << (task.value(QStringLiteral("completed")).toBool() ? "[x] " : "[ ] ")
+        << task.value(QStringLiteral("title")).toString();
+    const QString due = task.value(QStringLiteral("dueDate")).toString();
+    if (!due.isEmpty()) {
+      out << "  (due " << due << ")";
+    }
+    out << "  [" << task.value(QStringLiteral("id")).toString() << "]" << Qt::endl;
+  }
+  return 0;
+}
+
+int runTaskAdd(Session& session, const QString& title, const QString& listId,
+               const QString& dueDate, const QString& timeText, const int priority,
+               const QString& repeat, const QString& notes, const bool json,
+               const int timeoutMs, QTextStream& out, QTextStream& err) {
+  QJsonObject task{{QStringLiteral("title"), title}};
+  if (!listId.isEmpty()) {
+    task.insert(QStringLiteral("listId"), listId);
+  }
+  if (!dueDate.isEmpty()) {
+    task.insert(QStringLiteral("dueDate"), dueDate);
+    if (!timeText.isEmpty()) {
+      const QString zoneId = displayZoneId(session, timeoutMs);
+      const QDate d = QDate::fromString(dueDate, Qt::ISODate);
+      const QTime t = QTime::fromString(timeText, QStringLiteral("HH:mm"));
+      if (!d.isValid() || !t.isValid()) {
+        err << "--due must be YYYY-MM-DD and --time must be HH:MM" << Qt::endl;
+        return 1;
+      }
+      task.insert(QStringLiteral("dueUtc"),
+                  isoUtc(QDateTime(d, t, QTimeZone(zoneId.toUtf8()))));
+    }
+  }
+  if (priority >= 0) {
+    task.insert(QStringLiteral("priority"), priority);
+  }
+  if (!repeat.isEmpty()) {
+    task.insert(QStringLiteral("recurrenceRule"), repeat);
+  }
+  if (!notes.isEmpty()) {
+    task.insert(QStringLiteral("notes"), notes);
+  }
+  QJsonObject error;
+  const auto result =
+      session.call(QStringLiteral("tasks.create"), {{QStringLiteral("task"), task}},
+                   timeoutMs, nullptr, &error);
+  if (!result) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  if (json) {
+    printJson(*result, out);
+    return 0;
+  }
+  out << "Added task \"" << result->toObject().value(QStringLiteral("title")).toString()
+      << "\" (" << result->toObject().value(QStringLiteral("id")).toString() << ")"
+      << Qt::endl;
+  return 0;
+}
+
+int runTaskDone(Session& session, const QString& taskId, const bool reopen,
+                const bool json, const int timeoutMs, QTextStream& out,
+                QTextStream& err) {
+  QJsonObject error;
+  const auto result = session.call(
+      QStringLiteral("tasks.update"),
+      {{QStringLiteral("task"), QJsonObject{{QStringLiteral("id"), taskId},
+                                            {QStringLiteral("completed"), !reopen}}}},
+      timeoutMs, nullptr, &error);
+  if (!result) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  if (json) {
+    printJson(*result, out);
+    return 0;
+  }
+  out << (reopen ? "Reopened task " : "Completed task ") << taskId << Qt::endl;
+  return 0;
+}
+
+int runInvitations(Session& session, const bool json, const int timeoutMs,
+                   QTextStream& out, QTextStream& err) {
+  QJsonObject error;
+  const auto result =
+      session.call(QStringLiteral("invitations.list"), {}, timeoutMs, nullptr, &error);
+  if (!result) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  if (json) {
+    printJson(*result, out);
+    return 0;
+  }
+  const QJsonArray items =
+      result->toObject().value(QStringLiteral("invitations")).toArray();
+  if (items.isEmpty()) {
+    out << "No pending invitations." << Qt::endl;
+    return 0;
+  }
+  for (const QJsonValue& item : items) {
+    const QJsonObject inv = item.toObject();
+    out << inv.value(QStringLiteral("summary")).toString() << "  ("
+        << inv.value(QStringLiteral("id")).toString() << ")" << Qt::endl;
+  }
+  return 0;
+}
+
+int runRsvp(Session& session, const QString& eventId, const QString& choice,
+            const QString& scope, const QString& recurrenceId, const bool json,
+            const int timeoutMs, QTextStream& out, QTextStream& err) {
+  QString response = choice.toLower();
+  if (response == QStringLiteral("accept")) {
+    response = QStringLiteral("accepted");
+  } else if (response == QStringLiteral("decline")) {
+    response = QStringLiteral("declined");
+  }
+  if (response != QStringLiteral("accepted") &&
+      response != QStringLiteral("tentative") &&
+      response != QStringLiteral("declined")) {
+    err << "RSVP choice must be accept, tentative, or decline" << Qt::endl;
+    return 1;
+  }
+  QJsonObject error;
+  const auto current =
+      session.call(QStringLiteral("events.get"), {{QStringLiteral("eventId"), eventId}},
+                   timeoutMs, nullptr, &error);
+  if (!current) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  QJsonObject eventRef{{QStringLiteral("eventId"), eventId}};
+  if (!recurrenceId.isEmpty()) {
+    eventRef.insert(QStringLiteral("recurrenceId"), recurrenceId);
+  }
+  const auto result = session.call(
+      QStringLiteral("events.respond"),
+      {{QStringLiteral("eventRef"), eventRef},
+       {QStringLiteral("response"), response},
+       {QStringLiteral("clientMutationId"),
+        QUuid::createUuid().toString(QUuid::WithoutBraces)},
+       {QStringLiteral("expectedLocalRevision"),
+        current->toObject().value(QStringLiteral("localRevision")).toInteger(0)},
+       {QStringLiteral("recurrenceScope"), scope},
+       {QStringLiteral("guestNotificationPolicy"), QStringLiteral("all")}},
+      timeoutMs, nullptr, &error);
+  if (!result) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  if (json) {
+    printJson(*result, out);
+    return 0;
+  }
+  out << "Sent RSVP \"" << response << "\" for " << eventId << Qt::endl;
+  return 0;
+}
+
+int runStatus(Session& session, const bool json, const int timeoutMs, QTextStream& out,
+              QTextStream& err) {
+  QJsonObject error;
+  const auto health =
+      session.call(QStringLiteral("system.health"), {}, timeoutMs, nullptr, &error);
+  if (!health) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  const auto sync = session.call(QStringLiteral("sync.status"), {}, timeoutMs);
+  const auto conflicts = session.call(QStringLiteral("conflicts.list"), {}, timeoutMs);
+  const auto ops = session.call(QStringLiteral("operations.list"), {}, timeoutMs);
+  const QJsonObject summary{
+      {QStringLiteral("health"), *health},
+      {QStringLiteral("sync"), sync ? *sync : QJsonValue{}},
+      {QStringLiteral("conflicts"), conflicts ? *conflicts : QJsonValue{}},
+      {QStringLiteral("operations"), ops ? *ops : QJsonValue{}},
+  };
+  if (json) {
+    printJson(summary, out);
+    return 0;
+  }
+  out << "Service: "
+      << (health->toObject().value(QStringLiteral("ok")).toBool() ? "ok" : "degraded")
+      << Qt::endl;
+  out << "Conflicts: "
+      << (conflicts ? conflicts->toObject().value(QStringLiteral("count")).toInt() : 0)
+      << Qt::endl;
+  out << "Operations: "
+      << (ops ? ops->toObject().value(QStringLiteral("count")).toInt() : 0) << Qt::endl;
+  return 0;
+}
+
+int runImport(Session& session, const QString& filePath, const QString& calendarOption,
+              const QString& duplicates, const bool json, const int timeoutMs,
+              QTextStream& out, QTextStream& err) {
+  const QString absPath = QFileInfo(filePath).absoluteFilePath();
+  QString calendarId = calendarOption;
+  if (calendarId.isEmpty()) {
+    const auto result =
+        session.call(QStringLiteral("settings.get"),
+                     {{QStringLiteral("key"), QStringLiteral("defaultCalendarId")},
+                      {QStringLiteral("fallback"), QStringLiteral("local-default")}},
+                     timeoutMs);
+    calendarId = result ? result->toObject().value(QStringLiteral("value")).toString()
+                        : QStringLiteral("local-default");
+  }
+  QJsonObject error;
+  const auto result =
+      session.call(QStringLiteral("import.commit"),
+                   {{QStringLiteral("path"), absPath},
+                    {QStringLiteral("destinationCalendarId"), calendarId},
+                    {QStringLiteral("duplicatePolicy"), duplicates}},
+                   timeoutMs, nullptr, &error);
+  if (!result) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  if (json) {
+    printJson(*result, out);
+    return 0;
+  }
+  out << "Imported " << absPath << " into " << calendarId << "." << Qt::endl;
+  return 0;
+}
+
+int runExport(Session& session, const QString& filePath, const QString& calendarOption,
+              const QString& fromDate, const QString& toDate, const bool json,
+              const int timeoutMs, QTextStream& out, QTextStream& err) {
+  const QString absPath = QFileInfo(filePath).absoluteFilePath();
+  QJsonObject params{{QStringLiteral("outputPath"), absPath}};
+  const bool hasRange = !fromDate.isEmpty() || !toDate.isEmpty();
+  if (hasRange) {
+    const QDate first = QDate::fromString(fromDate, Qt::ISODate);
+    const QDate last = QDate::fromString(toDate, Qt::ISODate);
+    if (!first.isValid() || !last.isValid() || last < first) {
+      err << "--from and --to must both be valid YYYY-MM-DD dates with --to >= --from"
+          << Qt::endl;
+      return 1;
+    }
+    params.insert(QStringLiteral("start"),
+                  isoUtc(QDateTime(first, QTime(0, 0), QTimeZone::UTC)));
+    params.insert(QStringLiteral("end"),
+                  isoUtc(QDateTime(last.addDays(1), QTime(0, 0), QTimeZone::UTC)));
+    if (!calendarOption.isEmpty()) {
+      params.insert(QStringLiteral("calendarIds"), QJsonArray{calendarOption});
+    }
+  } else if (!calendarOption.isEmpty()) {
+    params.insert(QStringLiteral("calendarId"), calendarOption);
+  }
+  QJsonObject error;
+  const auto result =
+      session.call(QStringLiteral("export.run"), params, timeoutMs, nullptr, &error);
+  if (!result) {
+    if (!error.isEmpty()) {
+      printError(error, err);
+    }
+    return 1;
+  }
+  if (json) {
+    printJson(*result, out);
+    return 0;
+  }
+  out << "Exported to " << absPath << "." << Qt::endl;
   return 0;
 }
 
@@ -584,14 +1076,69 @@ int main(int argc, char* argv[]) {
                                       QStringLiteral("n"), QStringLiteral("7"));
   const QCommandLineOption calendarOption(
       QStringLiteral("calendar"),
-      QStringLiteral("Calendar ID for add (default: the default calendar)."),
+      QStringLiteral("Calendar ID for add/import/export (default: default calendar)."),
       QStringLiteral("id"));
+  const QCommandLineOption noReminderOption(
+      QStringLiteral("no-reminder"),
+      QStringLiteral("Do not add the default reminder when using add."));
   const QCommandLineOption copyToOption(
       QStringLiteral("copy-to"),
       QStringLiteral("For backup: also copy the backup to this file or directory."),
       QStringLiteral("path"));
-  parser.addOptions({helpOption, versionOption, timeoutOption, stdinOption, watchOption,
-                     jsonOption, daysOption, calendarOption, copyToOption});
+  const QCommandLineOption attendeeOption(
+      QStringLiteral("attendee"), QStringLiteral("Filter search by attendee email."),
+      QStringLiteral("email"));
+  const QCommandLineOption fromOption(QStringLiteral("from"),
+                                      QStringLiteral("Start date/timestamp bound."),
+                                      QStringLiteral("iso"));
+  const QCommandLineOption toOption(QStringLiteral("to"),
+                                    QStringLiteral("End date/timestamp bound."),
+                                    QStringLiteral("iso"));
+  const QCommandLineOption limitOption(QStringLiteral("limit"),
+                                       QStringLiteral("Maximum results for search."),
+                                       QStringLiteral("n"), QStringLiteral("50"));
+  const QCommandLineOption allOption(QStringLiteral("all"),
+                                     QStringLiteral("Include completed tasks."));
+  const QCommandLineOption listOption(
+      QStringLiteral("list"), QStringLiteral("Task list ID."), QStringLiteral("id"));
+  const QCommandLineOption queryOption(QStringLiteral("query"),
+                                       QStringLiteral("Filter tasks by text."),
+                                       QStringLiteral("text"));
+  const QCommandLineOption dueOption(
+      QStringLiteral("due"), QStringLiteral("Due date YYYY-MM-DD for task-add."),
+      QStringLiteral("date"));
+  const QCommandLineOption timeOption(QStringLiteral("time"),
+                                      QStringLiteral("Due time HH:MM for task-add."),
+                                      QStringLiteral("time"));
+  const QCommandLineOption priorityOption(QStringLiteral("priority"),
+                                          QStringLiteral("Priority 0-9 for task-add."),
+                                          QStringLiteral("n"), QStringLiteral("-1"));
+  const QCommandLineOption repeatOption(QStringLiteral("repeat"),
+                                        QStringLiteral("RRULE string for task-add."),
+                                        QStringLiteral("rrule"));
+  const QCommandLineOption notesOption(QStringLiteral("notes"),
+                                       QStringLiteral("Notes text for task-add."),
+                                       QStringLiteral("text"));
+  const QCommandLineOption reopenOption(
+      QStringLiteral("reopen"), QStringLiteral("Mark task open instead of completed."));
+  const QCommandLineOption scopeOption(
+      QStringLiteral("scope"), QStringLiteral("Recurrence scope for rsvp."),
+      QStringLiteral("scope"), QStringLiteral("series"));
+  const QCommandLineOption recurrenceIdOption(QStringLiteral("recurrence-id"),
+                                              QStringLiteral("Occurrence ID for rsvp."),
+                                              QStringLiteral("id"));
+  const QCommandLineOption duplicatesOption(
+      QStringLiteral("duplicates"),
+      QStringLiteral("Duplicate policy for import (skip|copy|replace)."),
+      QStringLiteral("policy"), QStringLiteral("skip"));
+  parser.addOptions(
+      {helpOption,         versionOption,   timeoutOption,  stdinOption,
+       watchOption,        jsonOption,      daysOption,     calendarOption,
+       noReminderOption,   copyToOption,    attendeeOption, fromOption,
+       toOption,           limitOption,     allOption,      listOption,
+       queryOption,        dueOption,       timeOption,     priorityOption,
+       repeatOption,       notesOption,     reopenOption,   scopeOption,
+       recurrenceIdOption, duplicatesOption});
   // JSON params may start with '-' only as the lone '-'; anything else that
   // looks like an option is rejected rather than silently sent.
   if (!parser.parse(app.arguments())) {
@@ -660,17 +1207,25 @@ int main(int argc, char* argv[]) {
       }
       params = document.object();
     }
-  } else if (command != QStringLiteral("today") &&
+  } else if (command != QStringLiteral("today") && command != QStringLiteral("next") &&
              command != QStringLiteral("agenda") && command != QStringLiteral("add") &&
-             command != QStringLiteral("sync") &&
+             command != QStringLiteral("search") &&
+             command != QStringLiteral("tasks") &&
+             command != QStringLiteral("task-add") &&
+             command != QStringLiteral("task-done") &&
+             command != QStringLiteral("invitations") &&
+             command != QStringLiteral("rsvp") && command != QStringLiteral("status") &&
+             command != QStringLiteral("import") &&
+             command != QStringLiteral("export") && command != QStringLiteral("sync") &&
              command != QStringLiteral("methods") &&
              command != QStringLiteral("backup")) {
     err << "Unknown command: " << command << Qt::endl << Qt::endl << kUsage;
     return 1;
   }
 
-  int days = 1;
-  if (command == QStringLiteral("agenda")) {
+  int days = command == QStringLiteral("next") ? 30 : 1;
+  if (command == QStringLiteral("agenda") ||
+      (command == QStringLiteral("next") && parser.isSet(daysOption))) {
     bool ok = false;
     days = parser.value(daysOption).toInt(&ok);
     if (!ok || days < 1 || days > 366) {
@@ -681,6 +1236,28 @@ int main(int argc, char* argv[]) {
   const QString addText = positional.mid(1).join(QLatin1Char(' '));
   if (command == QStringLiteral("add") && addText.trimmed().isEmpty()) {
     err << "Usage: omacalendarctl add \"Lunch with Sam fri 12:30 @ Cafe\"" << Qt::endl;
+    return 1;
+  }
+  if (command == QStringLiteral("search") && addText.trimmed().isEmpty() &&
+      !parser.isSet(attendeeOption)) {
+    err << "Usage: omacalendarctl search QUERY [--attendee EMAIL]" << Qt::endl;
+    return 1;
+  }
+  if (command == QStringLiteral("task-add") && addText.trimmed().isEmpty()) {
+    err << "Usage: omacalendarctl task-add TITLE [--due YYYY-MM-DD]" << Qt::endl;
+    return 1;
+  }
+  if (command == QStringLiteral("task-done") && positional.size() < 2) {
+    err << "Usage: omacalendarctl task-done TASK_ID [--reopen]" << Qt::endl;
+    return 1;
+  }
+  if (command == QStringLiteral("rsvp") && positional.size() < 3) {
+    err << "Usage: omacalendarctl rsvp EVENT_ID accept|tentative|decline" << Qt::endl;
+    return 1;
+  }
+  if ((command == QStringLiteral("import") || command == QStringLiteral("export")) &&
+      positional.size() < 2) {
+    err << "Usage: omacalendarctl " << command << " FILE" << Qt::endl;
     return 1;
   }
 
@@ -700,9 +1277,42 @@ int main(int argc, char* argv[]) {
   int exitCode = 1;
   if (command == QStringLiteral("today") || command == QStringLiteral("agenda")) {
     exitCode = runAgenda(session, days, json, timeoutMs, out, err);
+  } else if (command == QStringLiteral("next")) {
+    exitCode = runNext(session, days, json, timeoutMs, out, err);
   } else if (command == QStringLiteral("add")) {
-    exitCode = runAdd(session, addText, parser.value(calendarOption), json, timeoutMs,
-                      out, err);
+    exitCode = runAdd(session, addText, parser.value(calendarOption),
+                      parser.isSet(noReminderOption), json, timeoutMs, out, err);
+  } else if (command == QStringLiteral("search")) {
+    exitCode = runSearch(session, addText, parser.value(attendeeOption),
+                         parser.value(fromOption), parser.value(toOption),
+                         parser.value(limitOption).toInt(), json, timeoutMs, out, err);
+  } else if (command == QStringLiteral("tasks")) {
+    exitCode = runTasks(session, parser.isSet(allOption), parser.value(listOption),
+                        parser.value(queryOption), json, timeoutMs, out, err);
+  } else if (command == QStringLiteral("task-add")) {
+    exitCode =
+        runTaskAdd(session, addText.trimmed(), parser.value(listOption),
+                   parser.value(dueOption), parser.value(timeOption),
+                   parser.value(priorityOption).toInt(), parser.value(repeatOption),
+                   parser.value(notesOption), json, timeoutMs, out, err);
+  } else if (command == QStringLiteral("task-done")) {
+    exitCode = runTaskDone(session, positional.at(1), parser.isSet(reopenOption), json,
+                           timeoutMs, out, err);
+  } else if (command == QStringLiteral("invitations")) {
+    exitCode = runInvitations(session, json, timeoutMs, out, err);
+  } else if (command == QStringLiteral("rsvp")) {
+    exitCode =
+        runRsvp(session, positional.at(1), positional.at(2), parser.value(scopeOption),
+                parser.value(recurrenceIdOption), json, timeoutMs, out, err);
+  } else if (command == QStringLiteral("status")) {
+    exitCode = runStatus(session, json, timeoutMs, out, err);
+  } else if (command == QStringLiteral("import")) {
+    exitCode = runImport(session, positional.at(1), parser.value(calendarOption),
+                         parser.value(duplicatesOption), json, timeoutMs, out, err);
+  } else if (command == QStringLiteral("export")) {
+    exitCode = runExport(session, positional.at(1), parser.value(calendarOption),
+                         parser.value(fromOption), parser.value(toOption), json,
+                         timeoutMs, out, err);
   } else if (command == QStringLiteral("sync")) {
     exitCode = runSync(session, json, timeoutMs, out, err);
   } else if (command == QStringLiteral("backup")) {

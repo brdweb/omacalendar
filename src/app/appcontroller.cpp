@@ -2914,6 +2914,38 @@ void AppController::processPendingDeepLink() {
     emit openSectionRequested(QStringLiteral("invitations"));
   } else if (route == QStringLiteral("conflicts")) {
     emit openSectionRequested(QStringLiteral("conflicts"));
+  } else if (route == QStringLiteral("reminders")) {
+    emit openSectionRequested(QStringLiteral("reminders"));
+  } else if (route == QStringLiteral("tasks")) {
+    emit openSectionRequested(QStringLiteral("tasks"));
+  } else if (route == QStringLiteral("quick-add") ||
+             route == QStringLiteral("quickadd")) {
+    emit openQuickAddRequested();
+  } else if (route == QStringLiteral("search")) {
+    const QUrlQuery query(url);
+    emit openSearchRequested(query.queryItemValue(QStringLiteral("q")));
+  } else if (route == QStringLiteral("date")) {
+    const QString target = QUrl::fromPercentEncoding(path.toUtf8()).trimmed();
+    const QDate parsed =
+        target.compare(QStringLiteral("today"), Qt::CaseInsensitive) == 0
+            ? QDate::currentDate()
+            : QDate::fromString(target, Qt::ISODate);
+    if (parsed.isValid()) {
+      setSelectedDate(QDateTime(parsed, QTime(12, 0)));
+      emit openDateRequested(parsed);
+    } else {
+      setError(tr("The date link is not valid"));
+    }
+  } else if (route == QStringLiteral("view")) {
+    const QString view = path.trimmed().toLower();
+    static const QStringList kViews = {QStringLiteral("agenda"), QStringLiteral("day"),
+                                       QStringLiteral("week"), QStringLiteral("month"),
+                                       QStringLiteral("year")};
+    if (kViews.contains(view)) {
+      emit openViewRequested(view);
+    } else {
+      setError(tr("The view link is not supported"));
+    }
   } else if (route == QStringLiteral("settings")) {
     emit openSectionRequested(path.startsWith(QStringLiteral("accounts"))
                                   ? QStringLiteral("accounts")

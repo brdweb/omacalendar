@@ -1,0 +1,901 @@
+#!/usr/bin/env python3
+"""Stdio MCP server bridging AI clients to OmaCalendar over local IPC 2.x.
+
+Read-only by default; pass --allow-writes to expose mutating calendar, task,
+reminder, and sync tools. Uses Python's standard library only and never opens
+the SQLite database or Secret Service credentials directly.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import socket
+import sys
+import uuid
+from typing import Any, Callable
+
+PROTOCOL_VERSION = "2024-11-05"
+SERVER_NAME = "omacalendar-mcp"
+SERVER_VERSION = "2.1.0"
+IPC_MAJOR = 2
+MAX_IPC_FRAME_BYTES = 1024 * 1024
+
+
+class IpcError(RuntimeError):
+  def __init__(self, code: str, message: str, retryable: bool = False) -> None:
+    super().__init__(f"{code}: {message}")
+    self.code = code
+    self.message = message
+    self.retryable = retryable
+
+
+def default_socket_path() -> str:
+  runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+  return os.path.join(runtime_dir, "omacalendar", "daemon.sock")
+
+
+class DaemonClient:
+  def __init__(self, socket_path: str, timeout: float = 10.0) -> None:
+    self.socket_path = socket_path
+    self.timeout = timeout
+
+  def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
+    request_id = str(uuid.uuid4())
+    payload = json.dumps(
+        {
+            "id": request_id,
+            "protocolMajor": IPC_MAJOR,
+            "method": method,
+            "params": params or {},
+        },
+        separators=(",", ":"),
+    ).encode("utf-8") + b"\n"
+    if len(payload) > MAX_IPC_FRAME_BYTES:
+      raise IpcError("frame_too_large", "Request exceeds 1 MiB IPC frame limit")
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+      sock.settimeout(self.timeout)
+      try:
+        sock.connect(self.socket_path)
+      except OSError as exc:
+        raise IpcError(
+            "daemon_unavailable",
+            f"Cannot connect to omacalendard at {self.socket_path}: {exc}",
+            retryable=True,
+        ) from exc
+      sock.sendall(payload)
+      buf = bytearray()
+      while True:
+        try:
+          chunk = sock.recv(65536)
+        except OSError as exc:
+          raise IpcError("ipc_io_error", str(exc), retryable=True) from exc
+        if not chunk:
+          raise IpcError(
+              "connection_closed",
+              "omacalendard closed the connection before replying",
+              retryable=True,
+          )
+        buf.extend(chunk)
+        if len(buf) > MAX_IPC_FRAME_BYTES * 4:
+          raise IpcError("frame_too_large", "Response exceeded safe buffer bound")
+        while b"\n" in buf:
+          line, _, rest = buf.partition(b"\n")
+          buf = bytearray(rest)
+          if not line.strip():
+            continue
+          message = json.loads(line.decode("utf-8"))
+          if message.get("id") != request_id:
+            continue
+          if "error" in message:
+            err = message["error"]
+            raise IpcError(
+                str(err.get("code", "ipc_error")),
+                str(err.get("message", "Request failed")),
+                bool(err.get("retryable", False)),
+            )
+          return message.get("result")
+
+
+def _utc_bounds(start_day: dt.date, days: int) -> tuple[str, str]:
+  local_start = dt.datetime.combine(start_day, dt.time.min).astimezone()
+  local_end = dt.datetime.combine(start_day + dt.timedelta(days=days), dt.time.min).astimezone()
+  return (
+      local_start.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+      local_end.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+  )
+
+
+def _fetch_agenda(client: DaemonClient, start_iso: str, days: int) -> dict[str, Any]:
+  try:
+    day = dt.date.fromisoformat(start_iso)
+  except ValueError as exc:
+    raise IpcError("invalid_params", f"start must be YYYY-MM-DD: {exc}") from exc
+  days = max(1, min(366, int(days)))
+  start_utc, end_utc = _utc_bounds(day, days)
+  events: list[Any] = []
+  offset = 0
+  limit = 500
+  while True:
+    page = client.call(
+        "events.list",
+        {"start": start_utc, "end": end_utc, "offset": offset, "limit": limit},
+    )
+    items = page.get("events", []) if isinstance(page, dict) else []
+    events.extend(items)
+    if len(items) < limit:
+      break
+    offset += limit
+  return {
+      "start": day.isoformat(),
+      "days": days,
+      "count": len(events),
+      "events": events,
+  }
+
+
+def _default_calendar_id(client: DaemonClient) -> str:
+  result = client.call(
+      "settings.get",
+      {"key": "defaultCalendarId", "fallback": "local-default"},
+  )
+  if isinstance(result, dict):
+    val = result.get("value")
+    if isinstance(val, str) and val:
+      return val
+  return "local-default"
+
+
+def _iso_utc_or_raise(value: str, name: str) -> str:
+  text = value.strip()
+  if text.endswith("Z"):
+    text = text[:-1] + "+00:00"
+  try:
+    parsed = dt.datetime.fromisoformat(text)
+  except ValueError as exc:
+    raise IpcError("invalid_params", f"{name} must be ISO-8601: {exc}") from exc
+  if parsed.tzinfo is None:
+    parsed = parsed.replace(tzinfo=dt.timezone.utc)
+  return parsed.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+ToolHandler = Callable[[DaemonClient, dict[str, Any]], Any]
+
+
+def build_tools(allow_writes: bool) -> list[dict[str, Any]]:
+  read_tools: list[dict[str, Any]] = [
+      {
+          "name": "get_today",
+          "description": "List today's calendar events (local day bounds).",
+          "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+          "_handler": lambda c, a: _fetch_agenda(c, dt.date.today().isoformat(), 1),
+      },
+      {
+          "name": "get_agenda",
+          "description": "List calendar events starting on a date for N days (1-366).",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "start": {"type": "string", "description": "Start date YYYY-MM-DD (default today)"},
+                  "days": {"type": "integer", "minimum": 1, "maximum": 366, "default": 7},
+              },
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: _fetch_agenda(
+              c,
+              str(a.get("start") or dt.date.today().isoformat()),
+              int(a.get("days", 7)),
+          ),
+      },
+      {
+          "name": "search_events",
+          "description": "Search cached events by text, attendee, date range, or calendar.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "query": {"type": "string"},
+                  "attendee": {"type": "string"},
+                  "start": {"type": "string", "description": "ISO-8601 UTC start bound"},
+                  "end": {"type": "string", "description": "ISO-8601 UTC end bound"},
+                  "calendarIds": {"type": "array", "items": {"type": "string"}},
+                  "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+              },
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call(
+              "events.search",
+              {
+                  k: v
+                  for k, v in {
+                      "query": a.get("query", ""),
+                      "attendee": a.get("attendee"),
+                      "start": a.get("start"),
+                      "end": a.get("end"),
+                      "calendarIds": a.get("calendarIds"),
+                      "limit": int(a.get("limit", 50)),
+                  }.items()
+                  if v is not None
+              },
+          ),
+      },
+      {
+          "name": "get_event",
+          "description": "Fetch full presentation details (including attachments) for one event.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "eventId": {"type": "string"},
+                  "recurrenceId": {"type": "string"},
+              },
+              "required": ["eventId"],
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call(
+              "events.get",
+              {
+                  k: v
+                  for k, v in {
+                      "eventId": a["eventId"],
+                      "recurrenceId": a.get("recurrenceId"),
+                  }.items()
+                  if v is not None
+              },
+          ),
+      },
+      {
+          "name": "list_calendars",
+          "description": "List all calendars and their capabilities.",
+          "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+          "_handler": lambda c, a: c.call("calendars.list"),
+      },
+      {
+          "name": "list_invitations",
+          "description": "List pending calendar invitations waiting for RSVP.",
+          "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+          "_handler": lambda c, a: c.call("invitations.list"),
+      },
+      {
+          "name": "list_task_lists",
+          "description": "List local and synced task lists.",
+          "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+          "_handler": lambda c, a: c.call("taskLists.list"),
+      },
+      {
+          "name": "list_tasks",
+          "description": "List tasks with optional list, completion, due-day, and text filters.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "listIds": {"type": "array", "items": {"type": "string"}},
+                  "includeCompleted": {"type": "boolean", "default": False},
+                  "dueStart": {"type": "string"},
+                  "dueEnd": {"type": "string"},
+                  "query": {"type": "string"},
+                  "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 200},
+              },
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call(
+              "tasks.list",
+              {
+                  k: v
+                  for k, v in {
+                      "listIds": a.get("listIds"),
+                      "includeCompleted": bool(a.get("includeCompleted", False)),
+                      "dueStart": a.get("dueStart"),
+                      "dueEnd": a.get("dueEnd"),
+                      "query": a.get("query"),
+                      "limit": int(a.get("limit", 200)),
+                  }.items()
+                  if v is not None
+              },
+          ),
+      },
+      {
+          "name": "list_reminders",
+          "description": "List upcoming, snoozed, and active event and task reminders.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100},
+              },
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call("reminders.list", {"limit": int(a.get("limit", 100))}),
+      },
+      {
+          "name": "query_freebusy",
+          "description": "Check busy intervals for yourself and optionally guests (up to 8 days).",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "start": {"type": "string", "description": "ISO-8601 start timestamp"},
+                  "end": {"type": "string", "description": "ISO-8601 end timestamp"},
+                  "attendees": {"type": "array", "items": {"type": "string"}},
+                  "calendarId": {"type": "string"},
+              },
+              "required": ["start", "end"],
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call(
+              "freebusy.query",
+              {
+                  k: v
+                  for k, v in {
+                      "start": _iso_utc_or_raise(str(a["start"]), "start"),
+                      "end": _iso_utc_or_raise(str(a["end"]), "end"),
+                      "attendees": a.get("attendees", []),
+                      "calendarId": a.get("calendarId"),
+                  }.items()
+                  if v is not None
+              },
+          ),
+      },
+      {
+          "name": "get_sync_status",
+          "description": "Get daemon health, sync state, pending outbox items, and unresolved conflicts.",
+          "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+          "_handler": lambda c, a: {
+              "health": c.call("system.health"),
+              "sync": c.call("sync.status"),
+              "conflicts": c.call("conflicts.list"),
+              "operations": c.call("operations.list"),
+          },
+      },
+  ]
+
+  if not allow_writes:
+    return read_tools
+
+  def _create_event(c: DaemonClient, a: dict[str, Any]) -> Any:
+    cal_id = str(a.get("calendarId") or _default_calendar_id(c))
+    all_day = bool(a.get("allDay", False))
+    event: dict[str, Any] = {
+        "calendarId": cal_id,
+        "summary": str(a["summary"]),
+        "description": str(a.get("description", "")),
+        "location": str(a.get("location", "")),
+        "url": str(a.get("url", "")),
+        "allDay": all_day,
+        "timeKind": "all_day" if all_day else "zoned",
+    }
+    if all_day:
+      if not a.get("startDate"):
+        raise IpcError("invalid_params", "startDate is required when allDay is true")
+      try:
+        start_date = dt.date.fromisoformat(str(a["startDate"]))
+        end_date = (
+            dt.date.fromisoformat(str(a["endDate"]))
+            if a.get("endDate")
+            else start_date + dt.timedelta(days=1)
+        )
+      except ValueError as exc:
+        raise IpcError("invalid_params", f"startDate/endDate must be YYYY-MM-DD: {exc}") from exc
+      event["startDate"] = start_date.isoformat()
+      event["endDate"] = end_date.isoformat()
+    else:
+      if not a.get("startUtc") or not a.get("endUtc"):
+        raise IpcError("invalid_params", "startUtc and endUtc are required for timed events")
+      zone = str(a.get("timeZone") or "UTC")
+      event["startUtc"] = _iso_utc_or_raise(str(a["startUtc"]), "startUtc")
+      event["endUtc"] = _iso_utc_or_raise(str(a["endUtc"]), "endUtc")
+      event["startTimeZone"] = zone
+      event["endTimeZone"] = zone
+    if a.get("recurrenceRule"):
+      event["recurrenceRule"] = str(a["recurrenceRule"])
+    if a.get("color"):
+      event["color"] = str(a["color"])
+    if "reminders" in a:
+      event["reminders"] = a["reminders"]
+    return c.call(
+        "events.create",
+        {
+            "event": event,
+            "clientMutationId": str(uuid.uuid4()),
+            "expectedLocalRevision": 0,
+            "recurrenceScope": "series",
+            "guestNotificationPolicy": str(a.get("guestNotificationPolicy", "none")),
+        },
+    )
+
+  def _update_event(c: DaemonClient, a: dict[str, Any]) -> Any:
+    event_id = str(a["eventId"])
+    recurrence_id = str(a.get("recurrenceId") or "")
+    current = c.call(
+        "events.get",
+        {"eventId": event_id, **({"recurrenceId": recurrence_id} if recurrence_id else {})},
+    )
+    event_ref: dict[str, Any] = {"eventId": event_id}
+    if recurrence_id:
+      event_ref["recurrenceId"] = recurrence_id
+    return c.call(
+        "events.update",
+        {
+            "eventRef": event_ref,
+            "patch": a["patch"],
+            "clientMutationId": str(uuid.uuid4()),
+            "expectedLocalRevision": int(
+                a.get("expectedLocalRevision", current.get("localRevision", 0))
+            ),
+            "recurrenceScope": str(a.get("recurrenceScope", "series")),
+            "guestNotificationPolicy": str(a.get("guestNotificationPolicy", "none")),
+        },
+    )
+
+  def _delete_event(c: DaemonClient, a: dict[str, Any]) -> Any:
+    event_id = str(a["eventId"])
+    recurrence_id = str(a.get("recurrenceId") or "")
+    current = c.call(
+        "events.get",
+        {"eventId": event_id, **({"recurrenceId": recurrence_id} if recurrence_id else {})},
+    )
+    event_ref: dict[str, Any] = {"eventId": event_id}
+    if recurrence_id:
+      event_ref["recurrenceId"] = recurrence_id
+    return c.call(
+        "events.remove",
+        {
+            "eventRef": event_ref,
+            "clientMutationId": str(uuid.uuid4()),
+            "expectedLocalRevision": int(
+                a.get("expectedLocalRevision", current.get("localRevision", 0))
+            ),
+            "recurrenceScope": str(a.get("recurrenceScope", "series")),
+            "guestNotificationPolicy": str(a.get("guestNotificationPolicy", "none")),
+        },
+    )
+
+  def _respond_invitation(c: DaemonClient, a: dict[str, Any]) -> Any:
+    event_id = str(a["eventId"])
+    recurrence_id = str(a.get("recurrenceId") or "")
+    current = c.call(
+        "events.get",
+        {"eventId": event_id, **({"recurrenceId": recurrence_id} if recurrence_id else {})},
+    )
+    event_ref: dict[str, Any] = {"eventId": event_id}
+    if recurrence_id:
+      event_ref["recurrenceId"] = recurrence_id
+    return c.call(
+        "events.respond",
+        {
+            "eventRef": event_ref,
+            "response": str(a["response"]),
+            "clientMutationId": str(uuid.uuid4()),
+            "expectedLocalRevision": int(current.get("localRevision", 0)),
+            "recurrenceScope": str(a.get("recurrenceScope", "series")),
+            "guestNotificationPolicy": "all",
+        },
+    )
+
+  write_tools: list[dict[str, Any]] = [
+      {
+          "name": "create_event",
+          "description": "Create a timed or all-day event.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "summary": {"type": "string"},
+                  "calendarId": {"type": "string"},
+                  "allDay": {"type": "boolean", "default": False},
+                  "startDate": {"type": "string", "description": "YYYY-MM-DD (all-day)"},
+                  "endDate": {"type": "string", "description": "Exclusive YYYY-MM-DD (all-day)"},
+                  "startUtc": {"type": "string", "description": "ISO-8601 start (timed)"},
+                  "endUtc": {"type": "string", "description": "ISO-8601 end (timed)"},
+                  "timeZone": {"type": "string", "default": "UTC"},
+                  "description": {"type": "string"},
+                  "location": {"type": "string"},
+                  "url": {"type": "string"},
+                  "color": {"type": "string"},
+                  "recurrenceRule": {"type": "string"},
+                  "reminders": {"type": "array"},
+                  "guestNotificationPolicy": {
+                      "type": "string",
+                      "enum": ["none", "externalOnly", "all"],
+                      "default": "none",
+                  },
+              },
+              "required": ["summary"],
+              "additionalProperties": False,
+          },
+          "_handler": _create_event,
+      },
+      {
+          "name": "update_event",
+          "description": "Patch fields of an existing event.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "eventId": {"type": "string"},
+                  "recurrenceId": {"type": "string"},
+                  "patch": {"type": "object"},
+                  "expectedLocalRevision": {"type": "integer"},
+                  "recurrenceScope": {
+                      "type": "string",
+                      "enum": ["series", "occurrence", "future"],
+                      "default": "series",
+                  },
+                  "guestNotificationPolicy": {
+                      "type": "string",
+                      "enum": ["none", "externalOnly", "all"],
+                      "default": "none",
+                  },
+              },
+              "required": ["eventId", "patch"],
+              "additionalProperties": False,
+          },
+          "_handler": _update_event,
+      },
+      {
+          "name": "delete_event",
+          "description": "Delete an event or occurrence.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "eventId": {"type": "string"},
+                  "recurrenceId": {"type": "string"},
+                  "expectedLocalRevision": {"type": "integer"},
+                  "recurrenceScope": {
+                      "type": "string",
+                      "enum": ["series", "occurrence", "future"],
+                      "default": "series",
+                  },
+                  "guestNotificationPolicy": {
+                      "type": "string",
+                      "enum": ["none", "externalOnly", "all"],
+                      "default": "none",
+                  },
+              },
+              "required": ["eventId"],
+              "additionalProperties": False,
+          },
+          "_handler": _delete_event,
+      },
+      {
+          "name": "respond_invitation",
+          "description": "RSVP to a pending calendar invitation.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "eventId": {"type": "string"},
+                  "recurrenceId": {"type": "string"},
+                  "response": {"type": "string", "enum": ["accepted", "tentative", "declined"]},
+                  "recurrenceScope": {"type": "string", "enum": ["series", "occurrence"], "default": "series"},
+              },
+              "required": ["eventId", "response"],
+              "additionalProperties": False,
+          },
+          "_handler": _respond_invitation,
+      },
+      {
+          "name": "create_task",
+          "description": "Create a task in a local or synced task list.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "title": {"type": "string"},
+                  "listId": {"type": "string"},
+                  "notes": {"type": "string"},
+                  "dueDate": {"type": "string"},
+                  "dueUtc": {"type": "string"},
+                  "priority": {"type": "integer", "minimum": 0, "maximum": 9},
+                  "recurrenceRule": {"type": "string"},
+                  "parentId": {"type": "string"},
+              },
+              "required": ["title"],
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call("tasks.create", {"task": a}),
+      },
+      {
+          "name": "update_task",
+          "description": "Update an existing task's fields (or move it by passing listId).",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "id": {"type": "string"},
+                  "listId": {"type": "string"},
+                  "title": {"type": "string"},
+                  "notes": {"type": "string"},
+                  "dueDate": {"type": "string"},
+                  "dueUtc": {"type": "string"},
+                  "completed": {"type": "boolean"},
+                  "priority": {"type": "integer", "minimum": 0, "maximum": 9},
+                  "recurrenceRule": {"type": "string"},
+                  "parentId": {"type": "string"},
+              },
+              "required": ["id"],
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call("tasks.update", {"task": a}),
+      },
+      {
+          "name": "complete_task",
+          "description": "Mark a task completed (or reopen it with completed=false).",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "taskId": {"type": "string"},
+                  "completed": {"type": "boolean", "default": True},
+              },
+              "required": ["taskId"],
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call(
+              "tasks.update",
+              {"task": {"id": a["taskId"], "completed": bool(a.get("completed", True))}},
+          ),
+      },
+      {
+          "name": "delete_task",
+          "description": "Delete a task by ID.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {"taskId": {"type": "string"}},
+              "required": ["taskId"],
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call("tasks.remove", {"taskId": a["taskId"]}),
+      },
+      {
+          "name": "snooze_reminder",
+          "description": "Snooze an event or task reminder for N minutes.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "reminderId": {"type": "integer"},
+                  "minutes": {"type": "integer", "minimum": 1, "maximum": 10080},
+                  "kind": {"type": "string", "enum": ["event", "task"], "default": "event"},
+              },
+              "required": ["reminderId", "minutes"],
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call(
+              "reminders.snooze",
+              {
+                  "reminderId": int(a["reminderId"]),
+                  "minutes": int(a["minutes"]),
+                  "kind": str(a.get("kind", "event")),
+              },
+          ),
+      },
+      {
+          "name": "dismiss_reminder",
+          "description": "Dismiss an event or task reminder.",
+          "inputSchema": {
+              "type": "object",
+              "properties": {
+                  "reminderId": {"type": "integer"},
+                  "kind": {"type": "string", "enum": ["event", "task"], "default": "event"},
+              },
+              "required": ["reminderId"],
+              "additionalProperties": False,
+          },
+          "_handler": lambda c, a: c.call(
+              "reminders.dismiss",
+              {
+                  "reminderId": int(a["reminderId"]),
+                  "kind": str(a.get("kind", "event")),
+              },
+          ),
+      },
+      {
+          "name": "sync_all",
+          "description": "Trigger a background sync of all connected accounts.",
+          "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+          "_handler": lambda c, a: c.call("sync.all"),
+      },
+  ]
+  return read_tools + write_tools
+
+
+class McpServer:
+  def __init__(self, client: DaemonClient, allow_writes: bool) -> None:
+    self.client = client
+    self.allow_writes = allow_writes
+    self._tools = build_tools(allow_writes)
+    self._handlers: dict[str, ToolHandler] = {
+        tool["name"]: tool["_handler"] for tool in self._tools
+    }
+    self._framed = False
+
+  def read_message(self) -> dict[str, Any] | None:
+    stream = sys.stdin.buffer
+    while True:
+      line = stream.readline()
+      if not line:
+        return None
+      stripped = line.strip()
+      if not stripped:
+        continue
+      if stripped.lower().startswith(b"content-length:"):
+        self._framed = True
+        length = int(stripped.split(b":", 1)[1].strip())
+        while True:
+          header = stream.readline()
+          if not header or header in (b"\r\n", b"\n"):
+            break
+        body = stream.read(length)
+        if not body:
+          return None
+        return json.loads(body.decode("utf-8"))
+      return json.loads(stripped.decode("utf-8"))
+
+  def write_message(self, message: dict[str, Any]) -> None:
+    encoded = json.dumps(message, separators=(",", ":")).encode("utf-8")
+    out = sys.stdout.buffer
+    if self._framed:
+      out.write(f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii"))
+      out.write(encoded)
+    else:
+      out.write(encoded + b"\n")
+    out.flush()
+
+  def handle(self, request: dict[str, Any]) -> dict[str, Any] | None:
+    req_id = request.get("id")
+    method = request.get("method")
+    params = request.get("params") or {}
+    if method == "notifications/initialized" or req_id is None:
+      return None
+
+    try:
+      if method == "initialize":
+        result = {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"tools": {}, "resources": {}},
+            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+        }
+      elif method == "ping":
+        result = {}
+      elif method == "tools/list":
+        result = {
+            "tools": [
+                {k: v for k, v in tool.items() if not k.startswith("_")}
+                for tool in self._tools
+            ]
+        }
+      elif method == "tools/call":
+        name = str(params.get("name", ""))
+        arguments = params.get("arguments") or {}
+        handler = self._handlers.get(name)
+        if handler is None:
+          return {
+              "jsonrpc": "2.0",
+              "id": req_id,
+              "result": {
+                  "content": [
+                      {
+                          "type": "text",
+                          "text": (
+                              f"Tool '{name}' is disabled in read-only mode "
+                              "(restart with --allow-writes)"
+                              if not self.allow_writes
+                              else f"Unknown tool: {name}"
+                          ),
+                      }
+                  ],
+                  "isError": True,
+              },
+          }
+        data = handler(self.client, arguments)
+        result = {
+            "content": [{"type": "text", "text": json.dumps(data, indent=2)}],
+            "isError": False,
+        }
+      elif method == "resources/list":
+        result = {
+            "resources": [
+                {
+                    "uri": "omacalendar://today",
+                    "name": "Today's events",
+                    "mimeType": "application/json",
+                },
+                {
+                    "uri": "omacalendar://tasks/open",
+                    "name": "Open tasks",
+                    "mimeType": "application/json",
+                },
+                {
+                    "uri": "omacalendar://status",
+                    "name": "Service and sync status",
+                    "mimeType": "application/json",
+                },
+            ]
+        }
+      elif method == "resources/read":
+        uri = str(params.get("uri", ""))
+        if uri == "omacalendar://today":
+          data = _fetch_agenda(self.client, dt.date.today().isoformat(), 1)
+        elif uri == "omacalendar://tasks/open":
+          data = self.client.call("tasks.list", {"includeCompleted": False, "limit": 200})
+        elif uri == "omacalendar://status":
+          data = {
+              "health": self.client.call("system.health"),
+              "sync": self.client.call("sync.status"),
+              "conflicts": self.client.call("conflicts.list"),
+              "operations": self.client.call("operations.list"),
+          }
+        else:
+          raise IpcError("not_found", f"Unknown resource URI: {uri}")
+        result = {
+            "contents": [
+                {
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": json.dumps(data, indent=2),
+                }
+            ]
+        }
+      else:
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        }
+      return {"jsonrpc": "2.0", "id": req_id, "result": result}
+    except IpcError as exc:
+      if method == "tools/call":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "content": [{"type": "text", "text": str(exc)}],
+                "isError": True,
+            },
+        }
+      return {
+          "jsonrpc": "2.0",
+          "id": req_id,
+          "error": {"code": -32000, "message": str(exc)},
+      }
+    except Exception as exc:  # noqa: BLE001
+      return {
+          "jsonrpc": "2.0",
+          "id": req_id,
+          "error": {"code": -32603, "message": str(exc)},
+      }
+
+  def serve(self) -> int:
+    while True:
+      message = self.read_message()
+      if message is None:
+        return 0
+      reply = self.handle(message)
+      if reply is not None:
+        self.write_message(reply)
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+  parser = argparse.ArgumentParser(description="OmaCalendar local MCP stdio server")
+  mode = parser.add_mutually_exclusive_group()
+  mode.add_argument(
+      "--read-only",
+      action="store_true",
+      default=True,
+      help="Expose only read-only tools (default).",
+  )
+  mode.add_argument(
+      "--allow-writes",
+      action="store_true",
+      help="Also expose event, task, reminder, and sync write tools.",
+  )
+  parser.add_argument("--socket", default=default_socket_path(), help="Path to daemon.sock")
+  parser.add_argument("--timeout", type=float, default=10.0, help="IPC timeout in seconds")
+  parser.add_argument("--version", action="store_true", help="Print version and exit")
+  return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+  args = parse_args(argv if argv is not None else sys.argv[1:])
+  if args.version:
+    print(f"{SERVER_NAME} {SERVER_VERSION}")
+    return 0
+  client = DaemonClient(args.socket, timeout=args.timeout)
+  server = McpServer(client, allow_writes=bool(args.allow_writes))
+  return server.serve()
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())
