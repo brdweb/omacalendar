@@ -1,4 +1,4 @@
-# Local IPC protocol 2.3
+# Local IPC protocol 2.4
 
 ## Transport and trust boundary
 
@@ -27,7 +27,7 @@ Every request carries `protocolMajor: 2`. `protocolMinor` is optional request
 metadata and does not participate in routing: requests that omit it, send `0`,
 or send an unknown value remain compatible when the major is `2`. A different
 major is rejected with `incompatible_protocol`. The daemon advertises
-`protocolMinor: 3` through `system.info`; clients discover additive fields and
+`protocolMinor: 4` through `system.info`; clients discover additive fields and
 methods from that response rather than requiring an exact minor match.
 
 ```json
@@ -131,7 +131,7 @@ from the selected date). `firstDayOfWeek` (0 follows the system locale,
 otherwise 1 = Monday to 7 = Sunday) now also accepts 6, Saturday, from the
 settings UI.
 
-Unreleased additive preference keys (also stored via `settings.set` /
+IPC 2.4 additive preference keys (also stored via `settings.set` /
 `settings.getMany`):
 
 - `customConferenceUrlTemplate` (string, optional): template for generating a
@@ -311,9 +311,9 @@ silently discard the source event.
 ### Tasks
 
 - `taskLists.list`, `taskLists.setEnabled`
-- `taskLists.upsert`, `taskLists.remove` *(unreleased additive, advertised via `system.info` `methods`)*
+- `taskLists.upsert`, `taskLists.remove` *(added in IPC 2.4, advertised via `system.info` `methods`)*
 - `tasks.list`, `tasks.create`, `tasks.update`, `tasks.remove`
-- `tasks.move` *(unreleased additive, advertised via `system.info` `methods`)*
+- `tasks.move` *(added in IPC 2.4, advertised via `system.info` `methods`)*
 
 These methods were added in IPC 2.2. Every installation has the device-only list `local-tasks`. CalDAV
 collections whose `supported-calendar-component-set` includes `VTODO` appear as
@@ -353,8 +353,7 @@ lists.
 - Every change broadcasts `tasks.changed` with `listIds` and `revision`
   (topic family `tasks`).
 
-Unreleased additive task methods and fields (keeping `protocolMinor: 3` until
-the next release):
+IPC 2.4 additive task methods and fields:
 
 - `taskLists.upsert` creates or updates a device-only task list (`{list}`), and
   `taskLists.remove` removes a custom device-only list (`{listId}`).
@@ -382,8 +381,7 @@ deletion recreates the event with a new provider identity.
 
 - `reminders.list`, `reminders.snooze`, `reminders.dismiss`
 
-Unreleased additive reminder behavior (keeping `protocolMinor: 3` until the next
-release):
+IPC 2.4 additive reminder behavior:
 
 - `reminders.list` returns both event and task reminder jobs sorted by
   effective fire time (`snoozedUntil` if set, else `fireAt`), tagging each item
@@ -398,7 +396,7 @@ release):
 - `sync.all`, `sync.account`, `sync.calendar`, `sync.status`,
   `sync.setInteractive`
 - `ics.refresh`, `ics.status`
-- `ics.update` *(unreleased additive, advertised via `system.info` `methods`)*
+- `ics.update` *(added in IPC 2.4, advertised via `system.info` `methods`)*
 - `import.preview`, `import.commit`
 - `export.create`, `export.run`
 

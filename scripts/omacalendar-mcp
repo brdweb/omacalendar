@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "omacalendar-mcp"
-SERVER_VERSION = "2.1.0"
+SERVER_VERSION = "2.2.0"
 IPC_MAJOR = 2
 MAX_IPC_FRAME_BYTES = 1024 * 1024
 

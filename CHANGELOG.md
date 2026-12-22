@@ -4,7 +4,21 @@ All notable changes to OmaCalendar are recorded here. The project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and will use Semantic
 Versioning once public releases begin.
 
-## [Unreleased]
+## [2.2.0] - 2026-12-22
+
+A feature release adding task parity and recurring tasks, meeting link
+detection, in-app reminders and Quiet Hours, popover/context menu/command
+palette UX, time-blocking, quick-add upgrades, an expanded `omacalendarctl`,
+richer deep links, and an optional local MCP server. It moves the local IPC to
+2.4 (additive) and the calendar database to schema 5.
+
+### Upgrade notes
+
+- The calendar database migrates from schema 4 to 5 the first time the 2.2.0
+  daemon opens it, adding `tasks.recurrence_rule` and `task_reminder_jobs`. The
+  migration is one-way: back up first if you may need to return to 2.1.x
+  (`omacalendarctl backup`, or see docs/BACKUP_AND_RECOVERY.md).
+- IPC 2.4 is additive. The companion widget and other 2.x clients keep working.
 
 ### Added
 

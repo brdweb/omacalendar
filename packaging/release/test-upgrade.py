@@ -131,25 +131,29 @@ def known_fields(actual: Any, expected: Any) -> Any:
     return actual
 
 
-# The column each schema added, so the prior artifact can be shown not to
-# have the candidate's shape yet.
-FIRST_COLUMN_OF_NEXT_SCHEMA = {2: "series_until_utc", 3: "color"}
-PREVIOUS_SCHEMA = 3
+# The table and column each schema added, so the prior artifact can be shown
+# not to have the candidate's shape yet.
+FIRST_COLUMN_OF_NEXT_SCHEMA = {
+    2: ("events", "series_until_utc"),
+    3: ("events", "color"),
+    4: ("tasks", "recurrence_rule"),
+}
+PREVIOUS_SCHEMA = 4
 
 
 def prior_schema_version(path: Path) -> None:
     with sqlite3.connect(path) as connection:
         equal(connection.execute("PRAGMA user_version").fetchone()[0], PREVIOUS_SCHEMA,
               f"prior artifact did not create schema {PREVIOUS_SCHEMA}")
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(events)")}
-        column = FIRST_COLUMN_OF_NEXT_SCHEMA[PREVIOUS_SCHEMA]
-        require(column not in columns, f"prior artifact already has events.{column}")
+        table, column = FIRST_COLUMN_OF_NEXT_SCHEMA[PREVIOUS_SCHEMA]
+        columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        require(column not in columns, f"prior artifact already has {table}.{column}")
 
 
 def assert_series_bounds(path: Path, ids: list[str]) -> None:
     with sqlite3.connect(path) as connection:
-        equal(connection.execute("PRAGMA user_version").fetchone()[0], 4,
-              "candidate did not migrate to schema 4")
+        equal(connection.execute("PRAGMA user_version").fetchone()[0], 5,
+              "candidate did not migrate to schema 5")
         for event_id in ids:
             row = connection.execute(
                 "SELECT series_until_utc,series_until_date FROM events WHERE id=?",
@@ -266,8 +270,8 @@ def upgrade(previous: Path, candidate: Path, old_version: str, new_version: str,
                 h.start()
                 require(h.call("system.info")["version"] == new_version, "wrong candidate")
                 require(h.call("system.health")["ok"], "candidate unhealthy")
-                require(h.call("system.info")["schemaVersion"] == 4,
-                        "candidate did not report schema 4")
+                require(h.call("system.info")["schemaVersion"] == 5,
+                        "candidate did not report schema 5")
                 equal(known_fields(h.call("events.list", historical_range)["events"], historical_before),
                       historical_before, f"candidate restart {number + 1} changed finite recurrence")
                 equal(known_fields(snapshot(h, ids, settings, interval), before), before,
@@ -350,7 +354,7 @@ def schema_one(candidate: Path, version: str, work: Path, logs: Path | None) -> 
                     staging.rmdir()
                 h.start()
                 info = h.call("system.info")
-                require(info["version"] == version and info["schemaVersion"] == 4, "wrong migrated runtime")
+                require(info["version"] == version and info["schemaVersion"] == 5, "wrong migrated runtime")
                 accounts = h.call("accounts.list")["accounts"]
                 require(len(accounts) == 1 and accounts[0]["provider"] == "local", "transition did not reset to local-only state")
                 archives = list(h.database_path.parent.glob("*.pre-v2-*.backup"))
@@ -369,7 +373,7 @@ def schema_one(candidate: Path, version: str, work: Path, logs: Path | None) -> 
                 require(len(list(h.database_path.parent.glob("*.pre-v2-*.backup"))) == len(archives), "schema-2 restart repeated archival")
                 require(not staging.exists(), "schema staging path remained")
                 h.stop()
-                print(f"PASS: {label}; private recoverable archive, schema-4 local reset, explicit synthetic "
+                print(f"PASS: {label}; private recoverable archive, schema-5 local reset, explicit synthetic "
                       "CalDAV reconnect/sync, idempotent restart" + (", failed initialization preserves original and retries successfully" if blocked else ""))
             finally:
                 h.stop()
