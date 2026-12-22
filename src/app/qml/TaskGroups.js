@@ -50,11 +50,61 @@ function groupKey(task, todayKey) {
     return due === todayKey ? "today" : "upcoming"
 }
 
+function filterTasks(tasks, query) {
+    const needle = String(query || "").trim().toLowerCase()
+    if (!needle)
+        return (tasks || []).slice()
+    return (tasks || []).filter(function(task) {
+        return String(task.title || "").toLowerCase().indexOf(needle) >= 0
+                || String(task.notes || "").toLowerCase().indexOf(needle) >= 0
+    })
+}
+
+// Orders tasks inside one group so subtasks appear directly under their
+// parent when both live in the same group. Cycle-safe.
+function nestMembers(members) {
+    const byId = {}
+    const childrenByParent = {}
+    for (let index = 0; index < members.length; ++index)
+        byId[String(members[index].id)] = members[index]
+    const roots = []
+    for (let index = 0; index < members.length; ++index) {
+        const task = members[index]
+        const parentId = String(task.parentId || "")
+        if (parentId && parentId !== String(task.id) && byId[parentId]) {
+            if (!childrenByParent[parentId])
+                childrenByParent[parentId] = []
+            childrenByParent[parentId].push(task)
+        } else {
+            roots.push(task)
+        }
+    }
+    const ordered = []
+    const visited = {}
+    function visit(task, depth) {
+        const id = String(task.id)
+        if (visited[id])
+            return
+        visited[id] = true
+        ordered.push({"task": task, "depth": Math.min(depth, 4)})
+        const kids = childrenByParent[id] || []
+        for (let k = 0; k < kids.length; ++k)
+            visit(kids[k], depth + 1)
+    }
+    for (let index = 0; index < roots.length; ++index)
+        visit(roots[index], 0)
+    // Any tasks inside an isolated cycle still appear at depth 0.
+    for (let index = 0; index < members.length; ++index)
+        visit(members[index], 0)
+    return ordered
+}
+
 // Rows for a ListView: {kind: "header", key, count} and {kind: "task", task,
-// group, color, readOnly}. Groups keep this order and empty ones are left out.
-function rows(tasks, lists, todayKey, listId, showCompleted) {
+// group, color, readOnly, depth}. Groups keep this order and empty ones are left out.
+function rows(tasks, lists, todayKey, listId, showCompleted, searchQuery) {
     const order = ["overdue", "today", "upcoming", "undated", "completed"]
     const visible = visibleListIds(lists, listId)
+    const filtered = searchQuery ? filterTasks(tasks, searchQuery) : (tasks || [])
     const colors = {}
     const readOnly = {}
     for (let index = 0; index < (lists || []).length; ++index) {
@@ -62,8 +112,8 @@ function rows(tasks, lists, todayKey, listId, showCompleted) {
         readOnly[String(lists[index].id)] = lists[index].readOnly === true
     }
     const groups = {}
-    for (let index = 0; index < (tasks || []).length; ++index) {
-        const task = tasks[index]
+    for (let index = 0; index < filtered.length; ++index) {
+        const task = filtered[index]
         if (visible.indexOf(String(task.listId)) < 0)
             continue
         const key = groupKey(task, todayKey)
@@ -80,11 +130,15 @@ function rows(tasks, lists, todayKey, listId, showCompleted) {
         if (!members || members.length === 0)
             continue
         members.sort(compareTasks)
+        const nested = nestMembers(members)
         result.push({"kind": "header", "key": key, "count": members.length})
-        for (let index = 0; index < members.length; ++index)
-            result.push({"kind": "task", "task": members[index], "group": key,
-                         "color": colors[String(members[index].listId)] || "",
-                         "readOnly": readOnly[String(members[index].listId)] === true})
+        for (let index = 0; index < nested.length; ++index) {
+            const item = nested[index]
+            result.push({"kind": "task", "task": item.task, "group": key,
+                         "depth": item.depth,
+                         "color": colors[String(item.task.listId)] || "",
+                         "readOnly": readOnly[String(item.task.listId)] === true})
+        }
     }
     return result
 }

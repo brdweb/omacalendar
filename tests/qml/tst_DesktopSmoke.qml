@@ -3305,5 +3305,65 @@ Item {
             verify(scene.Screen.devicePixelRatio >= 1.0)
             verify(isFinite(scene.Screen.devicePixelRatio))
         }
+
+        function test_phase3_tasks_reminders_and_date_pickers() {
+            const content = scene.Window.window.contentItem
+            // TaskEditor supports due time, priority, repeat, parent, and list move when changed.
+            const taskEd = createTemporaryObject(taskEditorFactory, scene, {
+                "taskLists": [{"id": "l1", "name": "Personal"},
+                              {"id": "l2", "name": "Work"}],
+                "allTasks": [{"id": "parent-1", "listId": "l1", "title": "Parent"}]
+            })
+            const taskSaved = createTemporaryObject(signalSpyFactory, testCase, {
+                "target": taskEd, "signalName": "saveRequested"})
+            taskEd.openExisting({"id": "t-1", "listId": "l1", "title": "Ship v2.2",
+                                 "dueDate": "2026-10-15", "priority": 1,
+                                 "recurrenceRule": "FREQ=WEEKLY", "parentId": "parent-1",
+                                 "localRevision": 4})
+            tryCompare(taskEd, "opened", true)
+            findChild(content, "taskListBox").currentIndex = 1
+            taskEd.submit()
+            compare(taskSaved.count, 1)
+            compare(taskSaved.signalArguments[0][0].listId, "l2")
+            compare(taskSaved.signalArguments[0][0].priority, 1)
+            compare(taskSaved.signalArguments[0][0].recurrenceRule, "FREQ=WEEKLY")
+
+            // ActivityPanel has a Reminders tab and shows snoozed/task reminders.
+            const panel = createTemporaryObject(activityFactory, scene, {
+                "reminders": [{"id": 7, "kind": "task", "state": "snoozed",
+                               "snoozedUntil": "2026-10-15T12:00:00Z",
+                               "task": {"id": "t-1", "title": "Check inbox"}}],
+                "tasks": [{"id": "t-1", "title": "Check inbox", "dueDate": "2026-10-15"}]
+            })
+            verify(findChild(panel, "remindersTab") !== null)
+            panel.mode = "reminders"
+            compare(panel.mode, "reminders")
+
+            // EventEditor supports custom reminder units and adding an absolute reminder.
+            const eventEd = createTemporaryObject(editorFactory, scene)
+            editorSaveSpy.target = eventEd
+            editorSaveSpy.clear()
+            eventEd.openNew(scene.referenceDate, 540, 60)
+            tryCompare(eventEd, "opened", true)
+            findChild(content, "eventTitle").text = "Custom alert event"
+            const addAbs = findChild(content, "addAbsoluteReminderButton")
+            verify(addAbs !== null)
+            addAbs.clicked()
+            wait(0)
+            verify(findChild(content, "absoluteReminderDate-0") !== null
+                   || findChild(content, "absoluteReminderDate-1") !== null)
+            eventEd.submit()
+            compare(editorSaveSpy.count, 1)
+            const remList = editorSaveSpy.signalArguments[0][0].reminders
+            verify(remList.some(function(r) { return typeof r.at === "string" && r.at.length > 0 }))
+            editorSaveSpy.target = null
+
+            // PdfExportDialog uses AppDateField.
+            const pdfDlg = createTemporaryObject(pdfExportFactory, scene)
+            pdfDlg.openFor({"first": new Date(2026, 8, 1), "last": new Date(2026, 8, 30)}, "month")
+            tryCompare(pdfDlg, "opened", true)
+            verify(findChild(content, "pdfFirstDatePickerButton") !== null)
+            pdfDlg.close()
+        }
     }
 }

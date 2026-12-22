@@ -61,6 +61,9 @@ class AppController final : public QObject {
   Q_PROPERTY(QVariantList taskLists READ taskLists NOTIFY tasksChanged)
   Q_PROPERTY(QVariantList tasks READ tasks NOTIFY tasksChanged)
   Q_PROPERTY(bool tasksSupported READ tasksSupported NOTIFY tasksChanged)
+  Q_PROPERTY(QVariantList reminders READ reminders NOTIFY remindersChanged)
+  Q_PROPERTY(
+      QVariantMap icsSubscriptions READ icsSubscriptions NOTIFY icsSubscriptionsChanged)
   Q_PROPERTY(QVariantList operations READ operations NOTIFY operationsChanged)
   Q_PROPERTY(QVariantList searchResults READ searchResults NOTIFY searchResultsChanged)
   Q_PROPERTY(
@@ -78,6 +81,8 @@ class AppController final : public QObject {
       omacalendar::PresentationListModel* operationsModel READ operationsModel CONSTANT)
   Q_PROPERTY(omacalendar::PresentationListModel* searchResultsModel READ
                  searchResultsModel CONSTANT)
+  Q_PROPERTY(
+      omacalendar::PresentationListModel* remindersModel READ remindersModel CONSTANT)
   Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY preferencesChanged)
   Q_PROPERTY(bool widgetInstalled READ widgetInstalled NOTIFY widgetInstalledChanged)
   Q_PROPERTY(QString activeCalendarSetId READ activeCalendarSetId NOTIFY
@@ -126,6 +131,8 @@ class AppController final : public QObject {
   [[nodiscard]] QVariantList taskLists() const;
   [[nodiscard]] QVariantList tasks() const;
   [[nodiscard]] bool tasksSupported() const;
+  [[nodiscard]] QVariantList reminders() const;
+  [[nodiscard]] QVariantMap icsSubscriptions() const;
   [[nodiscard]] QVariantList operations() const;
   [[nodiscard]] QVariantList searchResults() const;
   [[nodiscard]] PresentationListModel* accountsModel();
@@ -136,6 +143,7 @@ class AppController final : public QObject {
   [[nodiscard]] PresentationListModel* conflictsModel();
   [[nodiscard]] PresentationListModel* operationsModel();
   [[nodiscard]] PresentationListModel* searchResultsModel();
+  [[nodiscard]] PresentationListModel* remindersModel();
   [[nodiscard]] QVariantMap preferences() const;
   [[nodiscard]] bool widgetInstalled() const;
   [[nodiscard]] QString activeCalendarSetId() const;
@@ -195,7 +203,19 @@ class AppController final : public QObject {
   Q_INVOKABLE void updateTask(const QVariantMap& task);
   Q_INVOKABLE void setTaskCompleted(const QString& taskId, bool completed);
   Q_INVOKABLE void removeTask(const QString& taskId);
+  Q_INVOKABLE void moveTask(const QString& taskId, const QString& targetListId,
+                            qint64 expectedLocalRevision = -1);
+  Q_INVOKABLE void upsertLocalTaskList(const QVariantMap& list);
+  Q_INVOKABLE void removeLocalTaskList(const QString& listId);
   Q_INVOKABLE void setTaskListEnabled(const QString& listId, bool enabled);
+  Q_INVOKABLE void loadReminders();
+  Q_INVOKABLE void snoozeReminder(qint64 reminderId, int minutes,
+                                  const QString& kind = QStringLiteral("event"));
+  Q_INVOKABLE void dismissReminder(qint64 reminderId,
+                                   const QString& kind = QStringLiteral("event"));
+  Q_INVOKABLE void loadIcsSubscriptions();
+  Q_INVOKABLE void updateIcsSubscription(const QVariantMap& config);
+  Q_INVOKABLE void renameLocalCalendar(const QString& calendarId, const QString& name);
   Q_INVOKABLE void resolveConflict(const QString& conflictId, const QString& strategy,
                                    const QVariantMap& mergedDraft = {});
   Q_INVOKABLE void retryOperation(const QString& operationId);
@@ -311,6 +331,8 @@ class AppController final : public QObject {
   void invitationsChanged();
   void conflictsChanged();
   void tasksChanged();
+  void remindersChanged();
+  void icsSubscriptionsChanged();
   void operationsChanged();
   void searchResultsChanged();
   void preferencesChanged();
@@ -346,7 +368,15 @@ class AppController final : public QObject {
   // One reversible step: restore saves event with options, remove deletes
   // event, and undelete replays a delete's undo token before it expires.
   struct HistoryEntry {
-    enum class Kind { Restore, Remove, Undelete };
+    enum class Kind {
+      Restore,
+      Remove,
+      Undelete,
+      TaskCreate,
+      TaskRestore,
+      TaskRemove,
+      TaskMove
+    };
     Kind kind = Kind::Restore;
     QVariantMap event;
     // For restore, the state being replaced, so the inverse does not depend
@@ -398,6 +428,15 @@ class AppController final : public QObject {
   void deleteEventWithHistory(const QString& eventId,
                               const QVariantMap& mutationOptions, HistoryMode mode);
   void undeleteWithHistory(const HistoryEntry& entry, HistoryMode mode);
+  void createTaskWithHistory(const QVariantMap& task, HistoryMode mode);
+  void updateTaskWithHistory(const QVariantMap& task, HistoryMode mode,
+                             const QVariantMap& knownPrior = {});
+  void removeTaskWithHistory(const QString& taskId, HistoryMode mode,
+                             const QVariantMap& knownPrior = {});
+  void moveTaskWithHistory(const QString& taskId, const QString& targetListId,
+                           qint64 expectedLocalRevision, HistoryMode mode,
+                           const QString& knownSourceListId = {});
+  [[nodiscard]] QVariantMap cachedTask(const QString& taskId) const;
   void recordInverse(HistoryMode mode, const HistoryEntry& inverse);
   void startHistoryStep(HistoryMode mode);
   // The step in flight succeeded: drop its entry. Failure leaves the entry
@@ -424,6 +463,9 @@ class AppController final : public QObject {
     RefreshConflicts = 1 << 8,
     RefreshTasks = 1 << 9,
     RefreshAll = (1 << 10) - 1,
+    // Lazy-loaded when the Reminders tab opens; kept out of RefreshAll and
+    // off startup notifications until loaded.
+    RefreshReminders = 1 << 10,
   };
 
   // The daemon's default events.list page size. Pages shrink when a response
@@ -447,6 +489,9 @@ class AppController final : public QObject {
   QVariantList m_taskLists;
   QVariantList m_tasks;
   bool m_tasksSupported = true;
+  QVariantList m_reminders;
+  bool m_remindersLoaded = false;
+  QVariantMap m_icsSubscriptions;
   void loadTasks();
   void requestTaskPage(const QVariantList& lists, QVariantList tasks, int offset,
                        quint64 generation);
@@ -465,6 +510,7 @@ class AppController final : public QObject {
   PresentationListModel m_conflictsModel;
   PresentationListModel m_operationsModel;
   PresentationListModel m_searchResultsModel;
+  PresentationListModel m_remindersModel;
   QVariantMap m_preferences;
   QDate m_selectedDate = QDate::currentDate();
   QDate m_rangeStart;

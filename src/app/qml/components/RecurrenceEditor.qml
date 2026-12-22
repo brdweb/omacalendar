@@ -16,6 +16,7 @@ ColumnLayout {
     property bool floating: false
     property string timeZone: ""
     property bool editable: true
+    property int firstDayOfWeek: Qt.locale().firstDayOfWeek
 
     // 0: does not repeat, 1-4: daily/weekly/monthly/yearly, 5: custom text.
     property int mode: 0
@@ -273,11 +274,12 @@ ColumnLayout {
                 }
             }
         }
-        AppTextField {
+        AppDateField {
             id: untilField
             objectName: "recurrenceUntil"
             visible: root.endMode === "until"
             Layout.fillWidth: true
+            firstDayOfWeek: root.firstDayOfWeek
             placeholderText: qsTr("YYYY-MM-DD")
             accessibleName: qsTr("Last repeat date")
             enabled: root.editable

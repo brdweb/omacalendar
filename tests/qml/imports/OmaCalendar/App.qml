@@ -119,6 +119,8 @@ QtObject {
     property var taskLists: [{"id": "local-tasks", "name": "Tasks", "color": "#9ece6a",
                               "enabled": true}]
     property var tasks: []
+    property var reminders: []
+    property var icsSubscriptions: ({})
     property var lastTaskCall: null
 
     function createTask(task) { lastTaskCall = {"method": "createTask", "task": task} }
@@ -128,6 +130,26 @@ QtObject {
                         "completed": completed}
     }
     function removeTask(taskId) { lastTaskCall = {"method": "removeTask", "taskId": taskId} }
+    function moveTask(taskId, targetListId, expectedRevision) {
+        lastTaskCall = {"method": "moveTask", "taskId": taskId,
+                        "targetListId": targetListId,
+                        "expectedLocalRevision": expectedRevision}
+    }
+    function upsertLocalTaskList(list) { lastTaskCall = {"method": "upsertLocalTaskList", "list": list} }
+    function removeLocalTaskList(listId) { lastTaskCall = {"method": "removeLocalTaskList", "listId": listId} }
+    function setTaskListEnabled(listId, enabled) {
+        lastTaskCall = {"method": "setTaskListEnabled", "listId": listId, "enabled": enabled}
+    }
+    function loadReminders() {}
+    function snoozeReminder(id, minutes, kind) { id; minutes; kind }
+    function dismissReminder(id, kind) { id; kind }
+    function loadIcsSubscriptions() {}
+    function updateIcsSubscription(config) { config }
+    function renameLocalCalendar(calendarId, name) { calendarId; name }
+    function canOpenExternalEventUrl(value) {
+        return typeof value === "string"
+                && (value.indexOf("https://") === 0 || value.indexOf("http://") === 0)
+    }
 
     // Attachments: the smoke tests read the last lookup and set the answer.
     property var eventAttachments: ({})

@@ -287,6 +287,43 @@ class FakeDaemon final : public QObject {
       } else if (method == QStringLiteral("sync.status")) {
         response.insert(QStringLiteral("result"),
                         m_syncStatuses.value(params.value("accountId").toString()));
+      } else if (method == QStringLiteral("reminders.list")) {
+        response.insert(
+            QStringLiteral("result"),
+            QJsonObject{{QStringLiteral("reminders"),
+                         QJsonArray{QJsonObject{
+                             {QStringLiteral("id"), 91},
+                             {QStringLiteral("kind"), QStringLiteral("task")},
+                             {QStringLiteral("state"), QStringLiteral("pending")}}}}});
+      } else if (method == QStringLiteral("reminders.snooze") ||
+                 method == QStringLiteral("reminders.dismiss") ||
+                 method == QStringLiteral("ics.update") ||
+                 method == QStringLiteral("taskLists.upsert") ||
+                 method == QStringLiteral("taskLists.remove") ||
+                 method == QStringLiteral("tasks.move") ||
+                 method == QStringLiteral("calendars.updatePreferences")) {
+        m_mutations.append({method, params});
+        if (method == QStringLiteral("tasks.move")) {
+          response.insert(
+              QStringLiteral("result"),
+              QJsonObject{{QStringLiteral("id"), params.value("taskId")},
+                          {QStringLiteral("listId"), params.value("targetListId")}});
+        } else {
+          response.insert(QStringLiteral("result"),
+                          QJsonObject{{QStringLiteral("ok"), true}});
+        }
+      } else if (method == QStringLiteral("ics.status")) {
+        response.insert(
+            QStringLiteral("result"),
+            QJsonObject{
+                {QStringLiteral("provider"), QStringLiteral("ics")},
+                {QStringLiteral("subscriptions"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("accountId"), QStringLiteral("ics-1")},
+                     {QStringLiteral("displayName"), QStringLiteral("Holidays")},
+                     {QStringLiteral("url"),
+                      QStringLiteral("https://example.test/cal.ics")},
+                     {QStringLiteral("refreshSeconds"), 3600}}}}});
       } else if (method == QStringLiteral("system.backup")) {
         response.insert(
             QStringLiteral("result"),
@@ -453,6 +490,7 @@ class AppControllerTest final : public QObject {
   void googleSignInCanBeCancelled();
   void tasksLoadRefreshAndMutate();
   void subscriptionFallsBackWithoutTasks();
+  void remindersLazyLoadIcsAndTaskListActions();
 
  private:
   QTemporaryDir m_xdgRoot;
@@ -1690,7 +1728,7 @@ void AppControllerTest::preferencesFallBackWithoutGetMany() {
   QStringList methods = settledMethods(daemon);
   QCOMPARE(methods.count(QStringLiteral("settings.getMany")), 1);
   // One fallback read per preference key.
-  QCOMPARE(methods.count(QStringLiteral("settings.get")), 19);
+  QCOMPARE(methods.count(QStringLiteral("settings.get")), 28);
   QCOMPARE(controller.preferences().value(QStringLiteral("timeFormat")).toString(),
            QStringLiteral("24h"));
   QVERIFY2(controller.lastError().isEmpty(), qPrintable(controller.lastError()));
@@ -1700,7 +1738,7 @@ void AppControllerTest::preferencesFallBackWithoutGetMany() {
   daemon.broadcast(QStringLiteral("calendars.changed"));
   methods = settledMethods(daemon);
   QCOMPARE(methods.count(QStringLiteral("settings.getMany")), 0);
-  QCOMPARE(methods.count(QStringLiteral("settings.get")), 19);
+  QCOMPARE(methods.count(QStringLiteral("settings.get")), 28);
 }
 
 void AppControllerTest::contactSuggestionsAreRelayed() {
@@ -2047,6 +2085,43 @@ void AppControllerTest::freeBusyAnswersMergeAndFindASlot() {
                             QStringLiteral("2026-09-28T11:30:00.000Z"),
                             QStringLiteral("Europe/Berlin"))
               .isEmpty());
+}
+
+void AppControllerTest::remindersLazyLoadIcsAndTaskListActions() {
+  FakeDaemon daemon(0);
+  QVERIFY(daemon.listen());
+  AppController controller;
+  QTRY_VERIFY(controller.connected());
+  settledMethods(daemon);
+
+  // Before opening Reminders tab, reminders.changed triggers zero IPC calls.
+  daemon.clearMethods();
+  daemon.broadcast(QStringLiteral("reminders.changed"));
+  QCOMPARE(settledMethods(daemon), QStringList());
+
+  QSignalSpy remSpy(&controller, &AppController::remindersChanged);
+  controller.loadReminders();
+  QTRY_COMPARE(remSpy.count(), 1);
+  QCOMPARE(controller.reminders().size(), 1);
+
+  // After opening Reminders tab, reminders.changed reloads reminders.
+  daemon.clearMethods();
+  daemon.broadcast(QStringLiteral("reminders.changed"));
+  QCOMPARE(settledMethods(daemon), QStringList{QStringLiteral("reminders.list")});
+
+  controller.snoozeReminder(91, 15, QStringLiteral("task"));
+  controller.dismissReminder(91, QStringLiteral("task"));
+  QSignalSpy icsSpy(&controller, &AppController::icsSubscriptionsChanged);
+  controller.loadIcsSubscriptions();
+  QTRY_COMPARE(icsSpy.count(), 1);
+  QVERIFY(controller.icsSubscriptions().contains(QStringLiteral("ics-1")));
+  controller.updateIcsSubscription(
+      {{QStringLiteral("accountId"), QStringLiteral("ics-1")},
+       {QStringLiteral("displayName"), QStringLiteral("Updated")}});
+  controller.upsertLocalTaskList({{QStringLiteral("name"), QStringLiteral("Work")}});
+  controller.removeLocalTaskList(QStringLiteral("custom-1"));
+  controller.moveTask(QStringLiteral("t1"), QStringLiteral("custom-1"));
+  QTRY_VERIFY(daemon.mutations().size() >= 6);
 }
 
 #include "test_appcontroller.moc"

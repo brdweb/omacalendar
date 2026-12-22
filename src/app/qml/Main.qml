@@ -685,6 +685,8 @@ ApplicationWindow {
         firstDayOfWeek: window.firstDayOfWeek
         customConferenceUrlTemplate: String(
             window.preferences.customConferenceUrlTemplate || "")
+        eventTemplates: Array.isArray(window.preferences.eventTemplates)
+                        ? window.preferences.eventTemplates : []
         onSaveRequested: (value, options) => window.saveEvent(value, options)
         onRemoveRequested: (eventId, options) => window.removeEvent(eventId, options)
         onDuplicateRequested: value => window.duplicateEvent(value)
@@ -751,30 +753,51 @@ ApplicationWindow {
         tasks: window.taskItems
         taskLists: window.taskLists
         today: window.todayDate
+        timeFormat: String(window.preferences.timeFormat || "system")
         onCreateRequested: task => window.callApp("createTask", [task])
         onCompletionRequested: (taskId, completed) =>
                                    window.callApp("setTaskCompleted", [taskId, completed])
         onEditRequested: task => taskEditor.openExisting(task)
+        onAddSubtaskRequested: parentTask => taskEditor.openNew(
+            String(parentTask.listId || ""), String(parentTask.dueDate || ""),
+            String(parentTask.id || ""))
     }
 
     TaskEditor {
         id: taskEditor
         taskLists: window.taskLists
+        allTasks: window.taskItems
         firstDayOfWeek: window.firstDayOfWeek
+        timeFormat: String(window.preferences.timeFormat || "system")
         onSaveRequested: task => window.callApp(task.id ? "updateTask" : "createTask",
                                                 [task])
         onRemoveRequested: taskId => window.callApp("removeTask", [taskId])
+        onScheduleOnCalendarRequested: taskData => {
+            const targetDate = taskData.dueDate
+                    ? new Date(String(taskData.dueDate) + "T00:00:00")
+                    : App.selectedDate
+            editor.openDraft({
+                "title": String(taskData.title || ""),
+                "date": Qt.formatDate(targetDate, "yyyy-MM-dd"),
+                "startMinute": 540,
+                "durationMinutes": Number(window.preferences.defaultDuration || 60)
+            }, App.selectedDate)
+        }
     }
 
     ActivityPanel {
         id: activityPanel
         mode: "search"
         searchResults: window.searchResults
+        tasks: window.taskItems
+        taskLists: window.taskLists
+        reminders: window.appList("reminders")
         invitations: window.invitations
         conflicts: window.conflicts
         operations: window.operations
         searchResultsModel: App.connected
                             ? window.appValue("searchResultsModel", null) : null
+        remindersModel: window.appValue("remindersModel", null)
         invitationsModel: window.appValue("invitationsModel", null)
         conflictsModel: window.appValue("conflictsModel", null)
         operationsModel: window.appValue("operationsModel", null)
@@ -787,7 +810,14 @@ ApplicationWindow {
         firstDayOfWeek: window.firstDayOfWeek
         onSearchRequested: (query, filters) => window.search(query, filters)
         onEventActivated: value => window.openEvent(value)
+        onTaskActivated: task => taskEditor.openExisting(task)
         onResultJumpRequested: value => window.jumpToEvent(value)
+        onRemindersRequested: window.callApp("loadReminders", [])
+        onReminderSnoozeRequested: (reminderId, minutes, kind) =>
+            window.callApp("snoozeReminder", [reminderId, minutes, kind])
+        onReminderDismissRequested: (reminderId, kind) =>
+            window.callApp("dismissReminder", [reminderId, kind])
+        onJoinRequested: url => App.openExternalEventUrl(url)
         onInvitationResponseRequested: (invitationId, recurrenceId,
                                         expectedLocalRevision, response,
                                         recurrenceScope) =>
@@ -822,6 +852,8 @@ ApplicationWindow {
         accounts: App.accounts
         calendars: App.calendars
         calendarSets: window.calendarSets
+        taskLists: window.taskLists
+        icsSubscriptions: window.appObject("icsSubscriptions")
         accountsModel: window.appValue("accountsModel", null)
         calendarsModel: window.appValue("calendarsModel", null)
         calendarSetsModel: window.appValue("calendarSetsModel", null)
@@ -862,13 +894,25 @@ ApplicationWindow {
                                              window.callApp("addLocalCalendar",
                                                             [name, color,
                                                              muteAlerts])
+        onRenameLocalCalendarRequested: (calendarId, name) =>
+            window.callApp("renameLocalCalendar", [calendarId, name])
         onRemoveCalendarRequested: calendarId => App.removeCalendar(calendarId)
-        onAddIcsSubscriptionRequested: (url, username, password, displayName) =>
+        onAddIcsSubscriptionRequested: (url, username, password, displayName, refreshSeconds) =>
                                                window.callApp("addIcsSubscription",
                                                               [{"url": url,
                                                                 "username": username,
                                                                 "password": password,
-                                                                "displayName": displayName}])
+                                                                "displayName": displayName,
+                                                                "refreshSeconds": refreshSeconds}])
+        onUpdateIcsSubscriptionRequested: config =>
+            window.callApp("updateIcsSubscription", [config])
+        onLoadIcsSubscriptionsRequested: window.callApp("loadIcsSubscriptions", [])
+        onUpsertLocalTaskListRequested: list =>
+            window.callApp("upsertLocalTaskList", [list])
+        onRemoveLocalTaskListRequested: listId =>
+            window.callApp("removeLocalTaskList", [listId])
+        onSetTaskListEnabledRequested: (listId, enabled) =>
+            window.callApp("setTaskListEnabled", [listId, enabled])
         onRemoveAccountRequested: (accountId, removeCachedData) => {
             if (!window.callApp("removeAccountWithOptions",
                                 [accountId, removeCachedData]))
@@ -916,6 +960,7 @@ ApplicationWindow {
 
     IcsExportDialog {
         id: icsExportDialog
+        firstDayOfWeek: window.firstDayOfWeek
         calendarSets: window.calendarSets
         localWritableCalendars: window.localWritableCalendars
         activeCalendarSetIndex: window.calendarSetIndex(window.activeCalendarSetId)
@@ -932,6 +977,7 @@ ApplicationWindow {
 
     PdfExportDialog {
         id: pdfExportDialog
+        firstDayOfWeek: window.firstDayOfWeek
         onOptionsChosen: options => {
             const title = window.printTitle()
             window.pendingPdfOptions = Object.assign({}, options, {

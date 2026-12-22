@@ -151,6 +151,14 @@ ScrollView {
                                        String(accountCard.modelData.id))
                     }
                     AppButton {
+                        visible: accountCard.modelData.provider === "ics"
+                        text: qsTr("Edit")
+                        compact: true
+                        quiet: true
+                        onClicked: tab.drawer.icsEditDialogRef.openFor(
+                                       accountCard.modelData)
+                    }
+                    AppButton {
                         visible: accountCard.modelData.provider === "caldav"
                                  || accountCard.modelData.provider === "ics"
                         text: accountCard.modelData.authStatus
@@ -461,16 +469,32 @@ ScrollView {
                         echoMode: TextInput.Password
                     }
                 }
+                AppComboBox {
+                    id: icsRefreshBox
+                    objectName: "icsRefreshInterval"
+                    Layout.fillWidth: true
+                    model: [
+                        {"text": qsTr("Refresh every 15 minutes"), "value": 900},
+                        {"text": qsTr("Refresh every 30 minutes"), "value": 1800},
+                        {"text": qsTr("Refresh every hour"), "value": 3600},
+                        {"text": qsTr("Refresh every 6 hours"), "value": 21600},
+                        {"text": qsTr("Refresh daily"), "value": 86400}
+                    ]
+                    textRole: "text"
+                    valueRole: "value"
+                    currentIndex: 2
+                    Accessible.name: qsTr("Subscription refresh interval")
+                }
                 AppButton {
                     Layout.fillWidth: true
                     text: qsTr("Add read-only subscription")
                     enabled: tab.drawer.connected && icsUrl.text.trim().length > 0
                     onClicked: {
                         tab.drawer.beginSubmission("ics")
-                        tab.drawer.addIcsSubscriptionRequested(icsUrl.text.trim(),
-                                                         icsUser.text.trim(),
-                                                         icsPassword.text,
-                                                         icsName.text.trim())
+                        tab.drawer.addIcsSubscriptionRequested(
+                            icsUrl.text.trim(), icsUser.text.trim(),
+                            icsPassword.text, icsName.text.trim(),
+                            Number(icsRefreshBox.currentValue || 3600))
                         icsPassword.text = ""
                     }
                 }

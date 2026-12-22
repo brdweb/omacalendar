@@ -11,6 +11,8 @@ Drawer {
     property var accounts: []
     property var calendars: []
     property var calendarSets: []
+    property var taskLists: []
+    property var icsSubscriptions: ({})
     property var accountsModel: null
     property var calendarsModel: null
     property var calendarSetsModel: null
@@ -51,6 +53,10 @@ Drawer {
     readonly property var calendarSetDialogRef: calendarSetDialog
     readonly property var localCalendarDialogRef: localCalendarDialog
     readonly property var localCalendarRemoveConfirmRef: localCalendarRemoveConfirm
+    readonly property var renameCalendarDialogRef: renameCalendarDialog
+    readonly property var taskListDialogRef: taskListDialog
+    readonly property var taskListRemoveConfirmRef: taskListRemoveConfirm
+    readonly property var icsEditDialogRef: icsEditDialog
 
     signal connectGoogleRequested(string displayName)
     signal connectGoogleClientRequested(string clientId, string displayName)
@@ -58,9 +64,16 @@ Drawer {
     signal addCalDavRequested(string endpoint, string username,
                               string password, string displayName)
     signal addLocalCalendarRequested(string name, string color, bool muteAlerts)
+    signal renameLocalCalendarRequested(string calendarId, string name)
     signal removeCalendarRequested(string calendarId)
     signal addIcsSubscriptionRequested(string url, string username,
-                                       string password, string displayName)
+                                       string password, string displayName,
+                                       int refreshSeconds)
+    signal updateIcsSubscriptionRequested(var config)
+    signal loadIcsSubscriptionsRequested()
+    signal upsertLocalTaskListRequested(var list)
+    signal removeLocalTaskListRequested(string listId)
+    signal setTaskListEnabledRequested(string listId, bool enabled)
     signal removeAccountRequested(string accountId, bool removeCachedData)
     signal reauthorizeAccountRequested(string accountId)
     signal updateAccountCredentialsRequested(string accountId, string username,
@@ -83,6 +96,8 @@ Drawer {
         settingsTabs.currentIndex = 0
         open()
     }
+
+    onOpened: loadIcsSubscriptionsRequested()
 
     // Opens the ICS subscription form prefilled with a link from outside the
     // app. Nothing is subscribed until the person presses the form's button.
@@ -841,6 +856,225 @@ Drawer {
                 checked: false
             }
         }
+    }
+
+    Dialog {
+        id: renameCalendarDialog
+        objectName: "renameLocalCalendarDialog"
+        property var calendarData: ({})
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, Overlay.overlay ? Overlay.overlay.width - 48 : 420)
+        modal: true
+        title: qsTr("Rename local calendar")
+        standardButtons: Dialog.Cancel
+        function openFor(value) {
+            calendarData = value || ({})
+            renameCalendarField.text = String(calendarData.name || "")
+            open()
+            renameCalendarField.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.spacingSM
+            AppTextField {
+                id: renameCalendarField
+                objectName: "renameLocalCalendarField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Calendar name")
+                accessibleName: qsTr("Calendar name")
+                onAccepted: {
+                    if (renameCalendarField.text.trim().length > 0) {
+                        root.renameLocalCalendarRequested(
+                            String(renameCalendarDialog.calendarData.id || ""),
+                            renameCalendarField.text.trim())
+                        renameCalendarDialog.close()
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    text: qsTr("Save")
+                    primary: true
+                    enabled: renameCalendarField.text.trim().length > 0
+                    onClicked: {
+                        root.renameLocalCalendarRequested(
+                            String(renameCalendarDialog.calendarData.id || ""),
+                            renameCalendarField.text.trim())
+                        renameCalendarDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: taskListDialog
+        objectName: "localTaskListDialog"
+        property var listData: ({})
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, Overlay.overlay ? Overlay.overlay.width - 48 : 420)
+        modal: true
+        title: listData.id ? qsTr("Edit task list") : qsTr("New local task list")
+        standardButtons: Dialog.Cancel
+        function openNew() {
+            listData = ({})
+            taskListNameField.text = ""
+            taskListColorPicker.selectedColor = Theme.calendarPalette[5]
+            open()
+            taskListNameField.forceActiveFocus()
+        }
+        function openExisting(value) {
+            listData = value || ({})
+            taskListNameField.text = String(listData.name || "")
+            taskListColorPicker.selectedColor = listData.color || Theme.calendarPalette[5]
+            open()
+            taskListNameField.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.spacingSM
+            AppTextField {
+                id: taskListNameField
+                objectName: "localTaskListNameField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Task list name")
+                accessibleName: qsTr("Task list name")
+            }
+            AppColorPicker {
+                id: taskListColorPicker
+                Layout.fillWidth: true
+                selectedColor: Theme.calendarPalette[5]
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    text: qsTr("Save")
+                    primary: true
+                    enabled: taskListNameField.text.trim().length > 0
+                    onClicked: {
+                        const payload = {
+                            "name": taskListNameField.text.trim(),
+                            "color": Theme.hexColor(taskListColorPicker.selectedColor)
+                        }
+                        if (taskListDialog.listData.id)
+                            payload.id = String(taskListDialog.listData.id)
+                        root.upsertLocalTaskListRequested(payload)
+                        taskListDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: taskListRemoveConfirm
+        objectName: "deleteLocalTaskListConfirm"
+        property var listData: ({})
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, Overlay.overlay ? Overlay.overlay.width - 48 : 420)
+        modal: true
+        title: qsTr("Delete task list?")
+        standardButtons: Dialog.Cancel | Dialog.Ok
+        function openFor(value) {
+            listData = value || ({})
+            open()
+        }
+        onAccepted: root.removeLocalTaskListRequested(String(listData.id || ""))
+        contentItem: Text {
+            textFormat: Text.PlainText
+            width: 370
+            text: qsTr("Delete %1 and all of its tasks from this device?").arg(
+                String(taskListRemoveConfirm.listData.name || qsTr("this task list")))
+            color: Theme.text
+            wrapMode: Text.Wrap
+        }
+    }
+
+    Dialog {
+        id: icsEditDialog
+        objectName: "icsEditDialog"
+        property var accountData: ({})
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(450, Overlay.overlay ? Overlay.overlay.width - 48 : 450)
+        modal: true
+        title: qsTr("Edit ICS subscription")
+        standardButtons: Dialog.Cancel
+        function openFor(account) {
+            accountData = account || ({})
+            const status = (root.icsSubscriptions || ({}))[String(accountData.id || "")] || ({})
+            icsEditName.text = String(status.displayName || accountData.displayName || "")
+            icsEditUrl.text = String(status.url || "")
+            const refresh = Number(status.refreshSeconds || 3600)
+            const values = [900, 1800, 3600, 21600, 86400]
+            let best = 2
+            for (let i = 0; i < values.length; ++i) {
+                if (values[i] === refresh)
+                    best = i
+            }
+            icsEditRefresh.currentIndex = best
+            open()
+            icsEditName.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.spacingSM
+            AppTextField {
+                id: icsEditName
+                objectName: "icsEditNameField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Subscription name")
+                accessibleName: qsTr("Subscription name")
+            }
+            AppTextField {
+                id: icsEditUrl
+                objectName: "icsEditUrlField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("https://example.com/calendar.ics")
+                accessibleName: qsTr("Subscription URL")
+                inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
+            }
+            AppComboBox {
+                id: icsEditRefresh
+                objectName: "icsEditRefreshBox"
+                Layout.fillWidth: true
+                model: [
+                    {"text": qsTr("Refresh every 15 minutes"), "value": 900},
+                    {"text": qsTr("Refresh every 30 minutes"), "value": 1800},
+                    {"text": qsTr("Refresh every hour"), "value": 3600},
+                    {"text": qsTr("Refresh every 6 hours"), "value": 21600},
+                    {"text": qsTr("Refresh daily"), "value": 86400}
+                ]
+                textRole: "text"
+                valueRole: "value"
+                Accessible.name: qsTr("Refresh interval")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    text: qsTr("Save subscription")
+                    primary: true
+                    enabled: icsEditUrl.text.trim().length > 0
+                    onClicked: {
+                        root.updateIcsSubscriptionRequested({
+                            "accountId": String(icsEditDialog.accountData.id || ""),
+                            "displayName": icsEditName.text.trim(),
+                            "url": icsEditUrl.text.trim(),
+                            "refreshSeconds": Number(icsEditRefresh.currentValue || 3600)
+                        })
+                        icsEditDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    function calendarIsLocal(calendar) {
+        if (!calendar || !calendar.id)
+            return false
+        const provider = String((calendar.capabilities || {}).provider
+                                || accountProvider(calendar.accountId))
+        return provider === "local"
     }
 
     function accountProvider(accountId) {
