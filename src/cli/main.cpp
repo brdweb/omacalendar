@@ -663,11 +663,18 @@ int runTaskAdd(Session& session, const QString& title, const QString& listId,
   if (!listId.isEmpty()) {
     task.insert(QStringLiteral("listId"), listId);
   }
-  if (!dueDate.isEmpty()) {
-    task.insert(QStringLiteral("dueDate"), dueDate);
+  QString effectiveDueDate = dueDate;
+  if (!timeText.isEmpty() && effectiveDueDate.isEmpty()) {
+    const QString zoneId = displayZoneId(session, timeoutMs);
+    effectiveDueDate = QDateTime::currentDateTime(QTimeZone(zoneId.toUtf8()))
+                           .date()
+                           .toString(Qt::ISODate);
+  }
+  if (!effectiveDueDate.isEmpty()) {
+    task.insert(QStringLiteral("dueDate"), effectiveDueDate);
     if (!timeText.isEmpty()) {
       const QString zoneId = displayZoneId(session, timeoutMs);
-      const QDate d = QDate::fromString(dueDate, Qt::ISODate);
+      const QDate d = QDate::fromString(effectiveDueDate, Qt::ISODate);
       const QTime t = QTime::fromString(timeText, QStringLiteral("HH:mm"));
       if (!d.isValid() || !t.isValid()) {
         err << "--due must be YYYY-MM-DD and --time must be HH:MM" << Qt::endl;

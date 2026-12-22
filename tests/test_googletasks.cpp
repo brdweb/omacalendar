@@ -515,6 +515,54 @@ class GoogleTasksTest final : public QObject {
     QCOMPARE(QUrlQuery(childUrl).queryItemValue(QStringLiteral("parent")),
              QStringLiteral("parent-42"));
   }
+
+  void googleSyncPreservesLocalDueTimePriorityAndRepeat() {
+    Task task;
+    task.listId = m_list.id;
+    task.title = QStringLiteral("Call dentist");
+    task.dueDate = QDate(2026, 10, 5);
+    task.dueUtc = QDateTime(QDate(2026, 10, 5), QTime(19, 30), QTimeZone::UTC);
+    task.priority = 2;
+    task.recurrenceRule = QStringLiteral("FREQ=WEEKLY");
+    QString error;
+    QVERIFY2(m_database->saveLocalTask(&task, -1, &error), qPrintable(error));
+
+    QJsonObject response =
+        googleTask(QStringLiteral("g-1"), QStringLiteral("Call dentist"));
+    response.insert(QStringLiteral("due"), QStringLiteral("2026-10-05T00:00:00.000Z"));
+    QVERIFY2(acknowledge(m_database.get(), task, response, &error), qPrintable(error));
+
+    Task afterAck = m_database->task(task.id);
+    QCOMPARE(afterAck.dueUtc,
+             QDateTime(QDate(2026, 10, 5), QTime(19, 30), QTimeZone::UTC));
+    QCOMPARE(afterAck.priority, 2);
+    QCOMPARE(afterAck.recurrenceRule, QStringLiteral("FREQ=WEEKLY"));
+    QVERIFY(!m_database->taskReminders(10).isEmpty());
+
+    bool changed = false;
+    response.insert(QStringLiteral("etag"), QStringLiteral("\"e2\""));
+    QVERIFY2(m_database->applyRemoteTasks(m_list.id, remoteSnapshot({response}), true,
+                                          &changed, &error),
+             qPrintable(error));
+    QVERIFY(changed);
+    Task afterSync = m_database->task(task.id);
+    QCOMPARE(afterSync.dueDate, QDate(2026, 10, 5));
+    QCOMPARE(afterSync.dueUtc,
+             QDateTime(QDate(2026, 10, 5), QTime(19, 30), QTimeZone::UTC));
+    QCOMPARE(afterSync.priority, 2);
+    QCOMPARE(afterSync.recurrenceRule, QStringLiteral("FREQ=WEEKLY"));
+
+    response.insert(QStringLiteral("etag"), QStringLiteral("\"e3\""));
+    response.insert(QStringLiteral("due"), QStringLiteral("2026-10-06T00:00:00.000Z"));
+    QVERIFY2(m_database->applyRemoteTasks(m_list.id, remoteSnapshot({response}), true,
+                                          &changed, &error),
+             qPrintable(error));
+    Task afterMoveDay = m_database->task(task.id);
+    QCOMPARE(afterMoveDay.dueDate, QDate(2026, 10, 6));
+    QVERIFY(!afterMoveDay.dueUtc.isValid());
+    QCOMPARE(afterMoveDay.priority, 2);
+    QCOMPARE(afterMoveDay.recurrenceRule, QStringLiteral("FREQ=WEEKLY"));
+  }
 };
 
 QTEST_GUILESS_MAIN(GoogleTasksTest)

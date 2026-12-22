@@ -38,6 +38,13 @@ Dialog {
                                              && listBox.currentIndex < writableLists.length
                                              ? String(writableLists[listBox.currentIndex].id)
                                              : String(taskData.listId || "")
+    readonly property string selectedListProvider: {
+        const list = !readOnly && listBox.currentIndex >= 0
+                     && listBox.currentIndex < writableLists.length
+                     ? writableLists[listBox.currentIndex]
+                     : sourceList
+        return String((list && list.capabilities && list.capabilities.provider) || "")
+    }
     readonly property var repeatPresets: [
         {"text": qsTr("Does not repeat"), "value": ""},
         {"text": qsTr("Daily"), "value": "FREQ=DAILY"},
@@ -364,6 +371,7 @@ Dialog {
                 placeholderText: qsTr("Due YYYY-MM-DD")
                 accessibleName: qsTr("Due date")
                 enabled: !taskEditor.readOnly
+                onAccepted: taskEditor.submit()
             }
             AppButton {
                 text: qsTr("Today")
@@ -401,6 +409,7 @@ Dialog {
                 placeholderTime: qsTr("HH:MM")
                 accessibleName: qsTr("Due time (optional)")
                 enabled: !taskEditor.readOnly && dueField.text.trim().length > 0
+                onAccepted: taskEditor.submit()
             }
             AppButton {
                 text: qsTr("Clear time")
@@ -409,6 +418,16 @@ Dialog {
                 enabled: !taskEditor.readOnly && dueTimeField.text.length > 0
                 onClicked: dueTimeField.text = ""
             }
+        }
+        Text {
+            objectName: "taskGoogleLocalHint"
+            textFormat: Text.PlainText
+            Layout.fillWidth: true
+            visible: !taskEditor.readOnly && taskEditor.selectedListProvider === "google"
+            text: qsTr("Google Tasks syncs only the due date; time, priority, and repeat stay on this device.")
+            color: Theme.mutedText
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.microFontSize
         }
         RowLayout {
             Layout.fillWidth: true

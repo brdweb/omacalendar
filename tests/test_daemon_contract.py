@@ -3126,6 +3126,12 @@ def run_cli_contract(harness: DaemonHarness) -> None:
                 and json.loads(t_reopen.stdout).get("completed") is False,
                 f"task-done --reopen failed: {t_reopen.stdout} {t_reopen.stderr}")
 
+        t_timed = run(["task-add", "CLI timed task", "--time", "15:30", "--json"])
+        require(t_timed.returncode == 0, f"task-add --time failed: {t_timed.stderr}")
+        timed_obj = json.loads(t_timed.stdout)
+        require(bool(timed_obj.get("dueDate")) and bool(timed_obj.get("dueUtc")),
+                f"task-add --time dropped dueDate or dueUtc: {timed_obj}")
+
         invs = run(["invitations", "--json"])
         require(invs.returncode == 0 and isinstance(json.loads(invs.stdout).get("invitations"), list),
                 f"invitations --json failed: {invs.stdout} {invs.stderr}")

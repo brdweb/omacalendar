@@ -1774,10 +1774,38 @@ ApplicationWindow {
     function saveQuickAdd(draft, asTask) {
         if (asTask) {
             const task = {"title": String(draft.title || qsTr("Untitled task"))}
-            if (draft.date)
-                task.dueDate = String(draft.date)
+            let dueDate = String(draft.date || "")
+            if (!dueDate && draft.startMinute >= 0)
+                dueDate = Qt.formatDate(window.todayDate, "yyyy-MM-dd")
+            if (dueDate)
+                task.dueDate = dueDate
+            if (dueDate && draft.startMinute >= 0) {
+                const hh = String(Math.floor(draft.startMinute / 60)).padStart(2, "0")
+                const mm = String(draft.startMinute % 60).padStart(2, "0")
+                const timeText = hh + ":" + mm
+                let dueUtc = typeof App.wallTimeToUtc === "function"
+                        ? App.wallTimeToUtc(dueDate, timeText, "") : ""
+                if (!dueUtc) {
+                    const parsed = new Date(dueDate + "T" + timeText + ":00")
+                    if (!isNaN(parsed.getTime()))
+                        dueUtc = parsed.toISOString()
+                }
+                if (dueUtc)
+                    task.dueUtc = dueUtc
+            }
             if (draft.recurrenceRule)
                 task.recurrenceRule = String(draft.recurrenceRule)
+            if (draft.calendarHint) {
+                const hint = String(draft.calendarHint).toLowerCase()
+                for (let i = 0; i < window.taskLists.length; ++i) {
+                    const candidate = window.taskLists[i]
+                    if (candidate.readOnly !== true
+                            && String(candidate.name || "").toLowerCase() === hint) {
+                        task.listId = String(candidate.id)
+                        break
+                    }
+                }
+            }
             window.callApp("createTask", [task])
             return
         }
