@@ -28,11 +28,14 @@ bool Database::migrate(QString* errorMessage) {
            ensureProviderResourcesSchema(errorMessage) &&
            repairInclusiveAllDayEndDates(errorMessage) &&
            migrateSeriesBounds(errorMessage) && migrateEventColor(errorMessage) &&
-           ensureTaskSchema(errorMessage);
+           ensureTaskSchema(errorMessage) &&
+           migrateTaskRecurrenceAndReminders(errorMessage);
   }
-  // Schema 3 chains into the event-colour step; at the current version that
-  // step only confirms its column and index exist.
-  if (schemaVersion() == 3 || schemaVersion() == kDatabaseSchemaVersion) {
+  // Schema 3 and 4 chain through event-colour and task steps up to schema 5;
+  // at the current version those steps confirm their columns, table, and
+  // indexes exist without downgrading PRAGMA user_version.
+  if (schemaVersion() == 3 || schemaVersion() == 4 ||
+      schemaVersion() == kDatabaseSchemaVersion) {
     return ensureOutboxMoveSchema(errorMessage) &&
            ensureConflictUniquenessSchema(errorMessage) &&
            ensureReminderDeliverySchema(errorMessage) &&
@@ -40,7 +43,8 @@ bool Database::migrate(QString* errorMessage) {
            ensureProviderResourcesSchema(errorMessage) &&
            ensureReadPerformanceIndexes(errorMessage) &&
            repairInclusiveAllDayEndDates(errorMessage) &&
-           migrateEventColor(errorMessage) && ensureTaskSchema(errorMessage);
+           migrateEventColor(errorMessage) && ensureTaskSchema(errorMessage) &&
+           migrateTaskRecurrenceAndReminders(errorMessage);
   }
   if (!m_database.transaction()) {
     if (errorMessage != nullptr) {
@@ -1068,11 +1072,81 @@ bool Database::migrateEventColor(QString* errorMessage) {
     m_database.rollback();
     return false;
   }
-  // This step takes schema 3 to exactly 4. A later schema adds its own step
-  // after this one and updates migrate() to chain them.
-  static_assert(kDatabaseSchemaVersion == 4,
-                "chain a migration step from schema 4 to the new version");
-  if (!execute(QStringLiteral("PRAGMA user_version = 4"), errorMessage)) {
+  // This step takes schema 3 to exactly 4; migrateTaskRecurrenceAndReminders()
+  // follows it. Do not downgrade a database that is already at schema 5.
+  if (schemaVersion() < 4 &&
+      !execute(QStringLiteral("PRAGMA user_version = 4"), errorMessage)) {
+    m_database.rollback();
+    return false;
+  }
+  if (!m_database.commit()) {
+    if (errorMessage != nullptr) {
+      *errorMessage = m_database.lastError().text();
+    }
+    return false;
+  }
+  return true;
+}
+
+// Schema 4 to 5: recurring task rule (tasks.recurrence_rule) and durable task
+// reminder jobs (task_reminder_jobs + indexes). All DDL is idempotent so
+// databases created or upgraded by pre-2.2 development builds advance cleanly.
+bool Database::migrateTaskRecurrenceAndReminders(QString* errorMessage) {
+  QSqlQuery columns(m_database);
+  if (!columns.exec(QStringLiteral("PRAGMA table_info(tasks)"))) {
+    if (errorMessage != nullptr) {
+      *errorMessage = sqlError(columns, QStringLiteral("inspect tasks schema"));
+    }
+    return false;
+  }
+  bool hasRecurrenceRule = false;
+  while (columns.next()) {
+    if (columns.value(QStringLiteral("name")).toString() ==
+        QStringLiteral("recurrence_rule")) {
+      hasRecurrenceRule = true;
+    }
+  }
+  columns.finish();
+  if (!m_database.transaction()) {
+    if (errorMessage != nullptr) {
+      *errorMessage = m_database.lastError().text();
+    }
+    return false;
+  }
+  if ((!hasRecurrenceRule &&
+       !execute(QStringLiteral("ALTER TABLE tasks ADD COLUMN recurrence_rule TEXT NOT "
+                               "NULL DEFAULT ''"),
+                errorMessage)) ||
+      !execute(QStringLiteral(R"SQL(
+        CREATE TABLE IF NOT EXISTS task_reminder_jobs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          fingerprint TEXT NOT NULL UNIQUE,
+          fire_at TEXT NOT NULL,
+          snoozed_until TEXT NOT NULL DEFAULT '',
+          state TEXT NOT NULL DEFAULT 'pending',
+          task_revision INTEGER NOT NULL DEFAULT 0,
+          claimed_at TEXT NOT NULL DEFAULT '',
+          claim_token TEXT NOT NULL DEFAULT '',
+          lease_expires_at TEXT NOT NULL DEFAULT '',
+          delivered_at TEXT NOT NULL DEFAULT ''
+        )
+      )SQL"),
+               errorMessage) ||
+      !execute(
+          QStringLiteral("CREATE INDEX IF NOT EXISTS task_reminder_jobs_ready_index "
+                         "ON task_reminder_jobs(state, snoozed_until, fire_at)"),
+          errorMessage) ||
+      !execute(
+          QStringLiteral("CREATE INDEX IF NOT EXISTS task_reminder_jobs_task_index "
+                         "ON task_reminder_jobs(task_id)"),
+          errorMessage)) {
+    m_database.rollback();
+    return false;
+  }
+  static_assert(kDatabaseSchemaVersion == 5,
+                "chain a migration step from schema 5 to the new version");
+  if (!execute(QStringLiteral("PRAGMA user_version = 5"), errorMessage)) {
     m_database.rollback();
     return false;
   }

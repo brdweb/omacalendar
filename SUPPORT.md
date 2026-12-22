@@ -1,6 +1,6 @@
 # Support
 
-OmaCalendar 2.1 supports current x86-64 Arch/Omarchy using the native Arch
+OmaCalendar 2.2 supports current x86-64 Arch/Omarchy using the native Arch
 package. Google Calendar, local calendars, CalDAV and read-only ICS feeds
 are available, with tasks on a device-only list, CalDAV to-do lists and
 Google Tasks. Radicale and Nextcloud have automated integration coverage;
@@ -15,7 +15,7 @@ CalDAV this-and-future RSVP is unavailable; occurrence and series responses
 require scheduling support from the server. Event series and individual
 occurrences can move between writable calendars; cross-account or
 cross-provider moves require confirmation, and this-and-future moves are not
-supported. Moving a task between lists is not supported yet.
+supported. Tasks can move between writable lists.
 Microsoft/Exchange integration, mobile platforms, macOS, Windows and hosted
 scheduling are outside this release's scope. Community support has no response-time guarantee.
 

@@ -27,8 +27,8 @@ from typing import Any
 
 
 PROTOCOL_MAJOR = 2
-PROTOCOL_MINOR = 3
-SCHEMA_VERSION = 4
+PROTOCOL_MINOR = 4
+SCHEMA_VERSION = 5
 
 
 class ContractError(AssertionError):

@@ -2,13 +2,21 @@
 
 | App version | IPC | Schema | Distribution |
 |---|---:|---:|---|
-| `2.1.0` | 2.3 | 4 | Current x86-64 Arch/Omarchy |
+| `2.2.0` | 2.4 | 5 | Current x86-64 Arch/Omarchy |
+| `2.1.0` | 2.3 | 4 | Previous x86-64 Arch/Omarchy release |
 | `2.0.2` | 2.2 | 3 | Previous x86-64 Arch/Omarchy release |
 | `2.0.1` | 2.2 | 3 | Earlier x86-64 Arch/Omarchy release |
 | `2.0.0` | 2.2 | 3 | Earlier x86-64 Arch/Omarchy release |
 | `1.1.1` | 2.1 | 2 | Earlier x86-64 Arch/Omarchy release |
 | `1.1.0` | 2.1 | 2 | Earlier x86-64 Arch/Omarchy release |
 | `1.0.0` | 2.0 | 2 | Earlier x86-64 Arch/Omarchy release |
+
+2.2.0 migrates the calendar database from schema 4 to 5 the first time its
+daemon opens it, adding recurring task rules (`tasks.recurrence_rule`) and
+durable task reminder jobs (`task_reminder_jobs` and indexes). The migration is
+one-way: a 2.1.x daemon refuses a schema-5 database, so back up first if you
+may need to go back (`omacalendarctl backup` makes a copy while the service
+runs).
 
 2.1.0 migrates the calendar database from schema 3 to 4 the first time its
 daemon opens it, adding per-event colours and a reminder index. The migration
@@ -24,7 +32,7 @@ are asked to sign in again once, because 2.0.0 and later also request the
 `calendar.freebusy` and `tasks` permissions.
 
 The current source tree's installer pins companion widget 1.0.0, qualified
-with OmaCalendar 2.1.0 over IPC 2.3. The widget supports IPC 2.0 and later
+with OmaCalendar 2.2.0 over IPC 2.4 (and compatible with 2.1.0 over IPC 2.3). The widget supports IPC 2.0 and later
 2.x daemons and shows the Tasks view when the daemon offers IPC 2.2 or newer.
 It requires Omarchy 4.0.0 or newer and Quickshell 0.3.1 or newer. The app and
 the widget both connect to the native socket-activated service. See

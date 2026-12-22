@@ -29,7 +29,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Iterable
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 PROTOCOL_MAJOR = 2
 AGENDA_GATE_MS = 200.0
 DAILY_COUNTS_GATE_MS = 250.0
