@@ -122,6 +122,18 @@ Task parseTodo(icalcomponent* todo) {
           icalcomponent_get_first_property(todo, ICAL_PRIORITY_PROPERTY)) {
     task.priority = std::clamp(icalproperty_get_priority(priority), 0, 9);
   }
+  if (icalproperty* rrule =
+          icalcomponent_get_first_property(todo, ICAL_RRULE_PROPERTY)) {
+    char* text = icalproperty_get_value_as_string_r(rrule);
+    if (text != nullptr) {
+      task.recurrenceRule = QString::fromUtf8(text).trimmed();
+      if (task.recurrenceRule.startsWith(QStringLiteral("RRULE:"),
+                                         Qt::CaseInsensitive)) {
+        task.recurrenceRule = task.recurrenceRule.sliced(6).trimmed();
+      }
+      icalmemory_free_buffer(text);
+    }
+  }
   for (icalproperty* related =
            icalcomponent_get_first_property(todo, ICAL_RELATEDTO_PROPERTY);
        related != nullptr;
@@ -178,6 +190,55 @@ void writeText(icalcomponent* todo, icalproperty_kind kind, const QString& value
                              kind == ICAL_SUMMARY_PROPERTY
                                  ? icalproperty_new_summary(encoded.constData())
                                  : icalproperty_new_description(encoded.constData()));
+}
+
+void writeRecurrenceRule(icalcomponent* todo, const QString& rule) {
+  removeAll(todo, ICAL_RRULE_PROPERTY);
+  const QString cleaned = rule.trimmed();
+  if (cleaned.isEmpty()) {
+    return;
+  }
+  const QString bare = cleaned.startsWith(QStringLiteral("RRULE:"), Qt::CaseInsensitive)
+                           ? cleaned.sliced(6).trimmed()
+                           : cleaned;
+  const QByteArray encoded = QByteArrayLiteral("RRULE:") + toIcal(bare);
+  icalerror_clear_errno();
+  icalproperty* prop = icalproperty_new_from_string(encoded.constData());
+  icalerror_clear_errno();
+  if (prop != nullptr) {
+    if (icalproperty_isa(prop) == ICAL_RRULE_PROPERTY) {
+      icalcomponent_add_property(todo, prop);
+    } else {
+      icalproperty_free(prop);
+    }
+  }
+}
+
+void writeParent(icalcomponent* todo, const QString& parentId) {
+  // Remove existing PARENT RELATED-TO while preserving sibling/child relations.
+  QList<icalproperty*> toRemove;
+  for (icalproperty* related =
+           icalcomponent_get_first_property(todo, ICAL_RELATEDTO_PROPERTY);
+       related != nullptr;
+       related = icalcomponent_get_next_property(todo, ICAL_RELATEDTO_PROPERTY)) {
+    icalparameter* type =
+        icalproperty_get_first_parameter(related, ICAL_RELTYPE_PARAMETER);
+    if (type == nullptr || icalparameter_get_reltype(type) == ICAL_RELTYPE_PARENT) {
+      toRemove.append(related);
+    }
+  }
+  for (icalproperty* property : toRemove) {
+    icalcomponent_remove_property(todo, property);
+    icalproperty_free(property);
+  }
+  const QString cleaned = parentId.trimmed();
+  if (cleaned.isEmpty()) {
+    return;
+  }
+  const QByteArray encoded = toIcal(cleaned);
+  icalproperty* prop = icalproperty_new_relatedto(encoded.constData());
+  icalproperty_add_parameter(prop, icalparameter_new_reltype(ICAL_RELTYPE_PARENT));
+  icalcomponent_add_property(todo, prop);
 }
 
 void stamp(icalcomponent* todo) {
@@ -260,6 +321,8 @@ QByteArray VTodoCodec::serialize(const Task& task, const QByteArray& retainedPay
     if (task.priority > 0) {
       icalcomponent_add_property(todo, icalproperty_new_priority(task.priority));
     }
+    writeRecurrenceRule(todo, task.recurrenceRule);
+    writeParent(todo, task.parentId);
   } else {
     // Only touch what changed, so provider-owned details survive.
     const Task before = parseTodo(todo);
@@ -280,6 +343,12 @@ QByteArray VTodoCodec::serialize(const Task& task, const QByteArray& retainedPay
       if (task.priority > 0) {
         icalcomponent_add_property(todo, icalproperty_new_priority(task.priority));
       }
+    }
+    if (before.recurrenceRule != task.recurrenceRule) {
+      writeRecurrenceRule(todo, task.recurrenceRule);
+    }
+    if (before.parentId != task.parentId) {
+      writeParent(todo, task.parentId);
     }
   }
   stamp(todo);

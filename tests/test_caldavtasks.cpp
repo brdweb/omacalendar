@@ -229,6 +229,7 @@ class CalDavTaskTest final : public QObject {
   void codecReadsDueDatesAndCompletion();
   void codecPatchKeepsProviderProperties();
   void syncPushesPullsAndMergesConflicts();
+  void vtodoRecurrenceAndParentRoundTrip();
 };
 
 void CalDavTaskTest::discoveryReadsSupportedComponents() {
@@ -473,6 +474,28 @@ void CalDavTaskTest::syncPushesPullsAndMergesConflicts() {
   settle();
   QVERIFY(database.taskList(list.id).id.isEmpty());
   QCOMPARE(failed.count(), 0);
+}
+
+void CalDavTaskTest::vtodoRecurrenceAndParentRoundTrip() {
+  const QByteArray raw = vtodo("recurring-subtask", "Weekly review",
+                               "RRULE:FREQ=WEEKLY;BYDAY=FR\r\n"
+                               "RELATED-TO;RELTYPE=PARENT:parent-uid-1\r\n");
+  QString error;
+  const std::optional<Task> parsed = VTodoCodec::parse(raw, &error);
+  QVERIFY2(parsed.has_value() && error.isEmpty(), qPrintable(error));
+  QCOMPARE(parsed->recurrenceRule, QStringLiteral("FREQ=WEEKLY;BYDAY=FR"));
+  QCOMPARE(parsed->parentId, QStringLiteral("parent-uid-1"));
+
+  const QByteArray encoded = VTodoCodec::serialize(*parsed, {}, &error);
+  QVERIFY2(!encoded.isEmpty() && error.isEmpty(), qPrintable(error));
+  QVERIFY2(encoded.contains("RRULE:FREQ=WEEKLY;BYDAY=FR"), encoded.constData());
+  QVERIFY2(encoded.contains("RELATED-TO"), encoded.constData());
+  QVERIFY2(encoded.contains("parent-uid-1"), encoded.constData());
+
+  const std::optional<Task> reparsed = VTodoCodec::parse(encoded, &error);
+  QVERIFY2(reparsed.has_value() && error.isEmpty(), qPrintable(error));
+  QCOMPARE(reparsed->recurrenceRule, QStringLiteral("FREQ=WEEKLY;BYDAY=FR"));
+  QCOMPARE(reparsed->parentId, QStringLiteral("parent-uid-1"));
 }
 
 QTEST_GUILESS_MAIN(CalDavTaskTest)

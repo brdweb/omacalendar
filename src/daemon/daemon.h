@@ -116,6 +116,7 @@ class Daemon final : public QObject {
   [[nodiscard]] QJsonValue onRemindersDismiss(const QJsonObject& params,
                                               ipc::Error* error);
   [[nodiscard]] QJsonValue onIcsRefresh(const QJsonObject& params, ipc::Error* error);
+  [[nodiscard]] QJsonValue onIcsUpdate(const QJsonObject& params, ipc::Error* error);
   [[nodiscard]] QJsonValue onIcsStatus(const QJsonObject& params,
                                        ipc::Error* error) const;
   [[nodiscard]] QJsonValue onImportPreview(const QJsonObject& params,
@@ -148,12 +149,17 @@ class Daemon final : public QObject {
   void syncTaskList(const QString& listId);
   [[nodiscard]] QJsonValue onTaskListsList(const QJsonObject& params,
                                            ipc::Error* error) const;
+  [[nodiscard]] QJsonValue onTaskListsUpsert(const QJsonObject& params,
+                                             ipc::Error* error);
+  [[nodiscard]] QJsonValue onTaskListsRemove(const QJsonObject& params,
+                                             ipc::Error* error);
   [[nodiscard]] QJsonValue onTaskListsSetEnabled(const QJsonObject& params,
                                                  ipc::Error* error);
   [[nodiscard]] QJsonValue onTasksList(const QJsonObject& params,
                                        ipc::Error* error) const;
   [[nodiscard]] QJsonValue onTasksCreate(const QJsonObject& params, ipc::Error* error);
   [[nodiscard]] QJsonValue onTasksUpdate(const QJsonObject& params, ipc::Error* error);
+  [[nodiscard]] QJsonValue onTasksMove(const QJsonObject& params, ipc::Error* error);
   [[nodiscard]] QJsonValue onTasksRemove(const QJsonObject& params, ipc::Error* error);
 
   static QStringList parseCalendarIds(const QJsonValue& value, ipc::Error* error);

@@ -82,8 +82,10 @@ class ReminderScheduler final : public QObject {
   void stop();
   void checkNow();
   void eventsChanged(const QStringList& calendarIds);
+  void tasksChanged(const QStringList& listIds);
   void syncCompleted(const QString& accountId);
   void handlePrepareForSleep(bool sleeping);
+  [[nodiscard]] bool isInQuietHours(const QDateTime& utcNow) const;
   // Rebases pending all-day reminders when the system time zone differs from
   // the one they were scheduled under. Runs on start and on every tick.
   void checkTimeZone();
@@ -97,6 +99,7 @@ class ReminderScheduler final : public QObject {
 
  signals:
   void reminderStateChanged();
+  void taskCompletedFromNotification(const QString& listId);
   void notificationError(const QString& fingerprint, const QString& message);
 
  private slots:
@@ -106,11 +109,12 @@ class ReminderScheduler final : public QObject {
   void onPrepareForSleep(bool sleeping);
 
  private:
-  enum class DeliveryKind { Reminder, Invitation, InvitationDigest };
+  enum class DeliveryKind { Reminder, TaskReminder, Invitation, InvitationDigest };
   struct PendingDelivery {
     DeliveryKind kind = DeliveryKind::Reminder;
     qint64 reminderId = 0;
     QString eventId;
+    QString taskId;
     QString occurrenceId;
     QString fingerprint;
     QString deliveryToken;
@@ -128,12 +132,15 @@ class ReminderScheduler final : public QObject {
   void initializeBackend();
   void connectSystemSleep();
   [[nodiscard]] bool deliver(const ReminderJob& reminder);
+  [[nodiscard]] bool deliverTask(const TaskReminderJob& reminder);
   [[nodiscard]] bool baselineInvitations(const QStringList& calendarIds);
   void scanInvitations(const QStringList& calendarIds);
   void deliverInvitation(const Event& event, bool changed, const QString& fingerprint);
   [[nodiscard]] CalendarNotification reminderNotification(
       const Event& event, const ReminderJob& reminder, const QUrl& joinUrl,
       const QDateTime& occurrenceStart) const;
+  [[nodiscard]] CalendarNotification taskReminderNotification(
+      const Task& task, const TaskReminderJob& reminder) const;
   [[nodiscard]] CalendarNotification invitationNotification(
       const Event& event, bool changed, const QString& fingerprint) const;
   [[nodiscard]] CalendarNotification invitationDigestNotification(

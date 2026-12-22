@@ -96,6 +96,7 @@ Dialog {
                                           && ((activeCapabilities.conferenceProperties || {})
                                               .allowedConferenceSolutionTypes || [])
                                              .indexOf("hangoutsMeet") >= 0
+    property string customConferenceUrlTemplate: ""
     readonly property string conferenceUrl: String(eventData.conferenceUrl || "")
     readonly property var attachments: {
         const value = App.eventAttachments || ({})
@@ -705,6 +706,19 @@ Dialog {
                 : systemTimeZone()
     }
 
+    function insertVideoCallLink() {
+        const template = customConferenceUrlTemplate.trim()
+                || "https://meet.jit.si/OmaCalendar-{id}"
+        const alphabet = "abcdefghijkmnpqrstuvwxyz23456789"
+        let room = ""
+        for (let i = 0; i < 12; ++i)
+            room += alphabet.charAt(Math.floor(Math.random() * alphabet.length))
+        const link = template.indexOf("{id}") >= 0
+                ? template.replace(/\{id\}/g, room) : template
+        if (link.indexOf("https://") === 0 || link.indexOf("http://") === 0)
+            urlField.text = link
+    }
+
     background: Rectangle {
         radius: Theme.radiusLG
         color: Theme.surface
@@ -1006,6 +1020,17 @@ Dialog {
                              && !editor.readOnly && !editor.movingCalendars
                     text: qsTr("Add Google Meet video conferencing")
                     Accessible.name: text
+                }
+                AppButton {
+                    objectName: "addJitsiLinkButton"
+                    visible: !editor.meetSupported && !editor.readOnly
+                             && editor.conferenceUrl.length === 0
+                             && urlField.text.trim().length === 0
+                    text: editor.customConferenceUrlTemplate.trim().length > 0
+                          ? qsTr("Add video call link") : qsTr("Add Jitsi Meet link")
+                    compact: true
+                    quiet: true
+                    onClicked: editor.insertVideoCallLink()
                 }
                 TextArea {
                     id: notesField

@@ -43,7 +43,9 @@ struct Task {
   QDateTime completedAt;
   // RFC 5545 PRIORITY: 0 is undefined, 1 highest, 9 lowest.
   int priority = 0;
-  // Google's parent task, for subtasks; kept so edits do not flatten them.
+  // RFC 5545 RRULE without the "RRULE:" prefix (e.g. "FREQ=WEEKLY").
+  QString recurrenceRule;
+  // Google's parent task, or CalDAV RELATED-TO parent, for subtasks.
   QString parentId;
   QString position;
   QString rawPayload;
@@ -58,8 +60,22 @@ struct Task {
   QDateTime updatedAt;
 };
 
+struct TaskReminderJob {
+  qint64 id = 0;
+  QString taskId;
+  QString fingerprint;
+  QDateTime fireAt;
+  QDateTime snoozedUntil;
+  QString state = QStringLiteral("pending");
+  qint64 taskRevision = 0;
+  QDateTime claimedAt;
+  QDateTime leaseExpiresAt;
+  QDateTime deliveredAt;
+};
+
 QJsonObject toJson(const TaskList& list);
 QJsonObject toJson(const Task& task);
+QJsonObject toJson(const TaskReminderJob& reminder);
 // Storage payloads include provider-owned metadata and are never returned
 // over IPC.
 QJsonObject toStorageJson(const Task& task);

@@ -58,6 +58,9 @@ class IcsService final : public Provider {
                        int refreshSeconds, const QString& username,
                        const QString& password, Account* account,
                        QString* errorMessage = nullptr);
+  bool updateSubscription(const QString& accountId, const QString& displayName,
+                          const QString& url, int refreshSeconds,
+                          QString* errorMessage = nullptr);
   bool disconnectAccount(const QString& accountId, bool removeCachedData,
                          QString* errorMessage = nullptr);
   bool updateCredentials(const QString& accountId, const QString& username,

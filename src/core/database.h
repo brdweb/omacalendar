@@ -84,6 +84,8 @@ struct TaskQuery {
   // Inclusive due-day bounds; either set excludes undated tasks.
   QDate dueStart;
   QDate dueEnd;
+  // Optional case-insensitive substring matched against title or notes.
+  QString searchText;
   int limit = 2000;
   int offset = 0;
 };
@@ -408,6 +410,10 @@ class Database final {
   [[nodiscard]] TaskList taskList(const QString& listId,
                                   QString* errorMessage = nullptr) const;
   bool upsertTaskList(const TaskList& list, QString* errorMessage = nullptr);
+  // Creates or updates a device-only task list (account_id = 'local-account').
+  bool upsertLocalTaskList(TaskList* list, QString* errorMessage = nullptr);
+  // Deletes a custom device-only task list (built-in 'local-tasks' is protected).
+  bool removeLocalTaskList(const QString& listId, QString* errorMessage = nullptr);
   bool setTaskListEnabled(const QString& listId, bool enabled,
                           QString* errorMessage = nullptr);
   [[nodiscard]] QList<Task> tasks(const TaskQuery& filter,
@@ -416,10 +422,40 @@ class Database final {
   // Creates or updates a task from a client edit. Device-only lists are
   // written as is; other lists mark the task dirty with the provider write it
   // still needs. expectedLocalRevision (when not -1) guards against
-  // overwriting a newer edit.
+  // overwriting a newer edit. Completing a recurring task spawns its next open
+  // occurrence and returns it via nextRecurringTask when supplied.
   bool saveLocalTask(Task* task, qint64 expectedLocalRevision = -1,
+                     QString* errorMessage = nullptr,
+                     Task* nextRecurringTask = nullptr);
+  // Moves a task between writable lists. Local-to-local moves update list_id in
+  // place; moves involving a provider list create in the destination and remove
+  // the source so a destination failure never drops the task.
+  bool moveLocalTask(const QString& taskId, const QString& targetListId,
+                     qint64 expectedLocalRevision = -1, Task* movedOut = nullptr,
                      QString* errorMessage = nullptr);
   bool removeLocalTask(const QString& taskId, QString* errorMessage = nullptr);
+
+  // Task reminders.
+  [[nodiscard]] QList<TaskReminderJob> taskReminders(
+      int limit = 100, QString* errorMessage = nullptr) const;
+  [[nodiscard]] QList<TaskReminderJob> dueTaskReminders(
+      const QDateTime& now, int limit = 50, QString* errorMessage = nullptr) const;
+  bool claimTaskReminderDelivery(qint64 id, const QString& claimToken,
+                                 const QDateTime& claimedAt,
+                                 const QDateTime& leaseExpiresAt, bool* claimed,
+                                 QString* errorMessage = nullptr);
+  bool finishTaskReminderDelivery(qint64 id, const QString& claimToken,
+                                  const QDateTime& deliveredAt,
+                                  QString* errorMessage = nullptr);
+  bool releaseTaskReminderDelivery(qint64 id, const QString& claimToken,
+                                   QString* errorMessage = nullptr);
+  bool recoverExpiredTaskReminderDeliveries(const QDateTime& recoveredAt,
+                                            QString* errorMessage = nullptr);
+  bool snoozeTaskReminder(qint64 id, int minutes, const QDateTime& now,
+                          QString* errorMessage = nullptr);
+  bool dismissTaskReminder(qint64 id, QString* errorMessage = nullptr);
+  bool rebuildTaskReminderJobs(const Task& task, QString* errorMessage = nullptr);
+  bool rebuildAllTaskReminderJobs(QString* errorMessage = nullptr);
 
   // Provider sync. remoteId is the provider identity (a CalDAV resource URL
   // or a Google task id).

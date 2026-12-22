@@ -2411,6 +2411,111 @@ class ReminderSchedulerTest final : public QObject {
     QTRY_COMPARE(changed.count(), 2);
     QCOMPARE(database.metadataValue(key), isoUtc(current));
   }
+
+  void meetingUrlFallbackOffersJoinAction() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Database database;
+    QString error;
+    QVERIFY2(database.open(directory.filePath(QStringLiteral("store.sqlite")), &error),
+             qPrintable(error));
+    const QDateTime current(QDate(2027, 6, 1), QTime(10, 0), QTimeZone::UTC);
+    Event event = reminderEvent(QStringLiteral("CalDAV Sync"), current.addSecs(5 * 60),
+                                QJsonArray{10});
+    event.conferenceUrl.clear();
+    event.url = QStringLiteral("https://meet.jit.si/OmaCalendar-TestRoom");
+    QVERIFY2(database.saveLocalEvent(&event, OutboxOperation::Create, &error),
+             qPrintable(error));
+    FakeNotificationBackend backend;
+    QUrl opened;
+    ReminderScheduler scheduler(
+        &database, &backend, [current]() { return current; },
+        [&opened](const QUrl& url) {
+          opened = url;
+          return true;
+        });
+    scheduler.checkNow();
+    QCOMPARE(backend.sent.size(), 1);
+    QVERIFY(backend.sent.first().actions.contains(QStringLiteral("join")));
+    emit backend.actionInvoked(1, QStringLiteral("join"));
+    QCOMPARE(opened, QUrl(QStringLiteral("https://meet.jit.si/OmaCalendar-TestRoom")));
+  }
+
+  void taskRemindersAndQuietHours() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Database database;
+    QString error;
+    QVERIFY2(database.open(directory.filePath(QStringLiteral("store.sqlite")), &error),
+             qPrintable(error));
+    QVERIFY2(database.setSetting(QStringLiteral("taskReminderHour"), 9, &error),
+             qPrintable(error));
+    QVERIFY2(database.setSetting(QStringLiteral("taskRemindersEnabled"), true, &error),
+             qPrintable(error));
+
+    Task task;
+    task.listId = QString::fromLatin1(kLocalTaskListId);
+    task.title = QStringLiteral("Pay electricity bill");
+    task.dueDate = QDate(2027, 6, 1);
+    task.dueUtc = QDateTime(QDate(2027, 6, 1), QTime(18, 0), QTimeZone::UTC);
+    QVERIFY2(database.saveLocalTask(&task, -1, &error), qPrintable(error));
+
+    // In America/Los_Angeles (PDT = UTC-7), 05:00 UTC is 22:00 local (quiet hours).
+    QVERIFY2(database.setSetting(QStringLiteral("quietHoursEnabled"), true, &error),
+             qPrintable(error));
+    QVERIFY2(database.setSetting(QStringLiteral("quietHoursStart"), 22, &error),
+             qPrintable(error));
+    QVERIFY2(database.setSetting(QStringLiteral("quietHoursEnd"), 7, &error),
+             qPrintable(error));
+    QDateTime current(QDate(2027, 6, 1), QTime(5, 0), QTimeZone::UTC);
+    FakeNotificationBackend backend;
+    ReminderScheduler scheduler(
+        &database, &backend, [&current]() { return current; },
+        [](const QUrl&) { return true; });
+
+    Event lateEvent = reminderEvent(QStringLiteral("Quiet event"),
+                                    current.addSecs(10 * 60), QJsonArray{10});
+    QVERIFY2(database.saveLocalEvent(&lateEvent, OutboxOperation::Create, &error),
+             qPrintable(error));
+    scheduler.checkNow();
+    QVERIFY(backend.sent.isEmpty());
+
+    // After quiet hours end (14:00 UTC = 07:00 PDT), disable quiet hours and deliver.
+    QVERIFY2(database.setSetting(QStringLiteral("quietHoursEnabled"), false, &error),
+             qPrintable(error));
+    current = task.dueUtc;
+    scheduler.checkNow();
+    QCOMPARE(backend.sent.size(), 1);
+    QVERIFY(backend.sent.first().actions.contains(QStringLiteral("completeTask")));
+    QVERIFY(backend.sent.first().actions.contains(QStringLiteral("snooze15")));
+    QVERIFY(backend.sent.first().actions.contains(QStringLiteral("dismiss")));
+
+    QSignalSpy completedSpy(&scheduler,
+                            &ReminderScheduler::taskCompletedFromNotification);
+    emit backend.actionInvoked(backend.ids.first(), QStringLiteral("snooze15"));
+    QCOMPARE(database.taskReminders(10).first().state, QStringLiteral("snoozed"));
+
+    current = current.addSecs(15 * 60);
+    scheduler.checkNow();
+    QCOMPARE(backend.sent.size(), 2);
+    emit backend.actionInvoked(backend.ids.last(), QStringLiteral("completeTask"));
+    QCOMPARE(completedSpy.count(), 1);
+    QVERIFY(database.task(task.id).completed);
+    QVERIFY(database.taskReminders(10).isEmpty());
+
+    // Dismissing a task reminder marks it dismissed without completing the task.
+    Task second;
+    second.listId = QString::fromLatin1(kLocalTaskListId);
+    second.title = QStringLiteral("Water ferns");
+    second.dueDate = QDate(2027, 6, 1);
+    second.dueUtc = current;
+    QVERIFY2(database.saveLocalTask(&second, -1, &error), qPrintable(error));
+    scheduler.checkNow();
+    QCOMPARE(backend.sent.size(), 3);
+    emit backend.actionInvoked(backend.ids.last(), QStringLiteral("dismiss"));
+    QVERIFY(!database.task(second.id).completed);
+    QVERIFY(database.taskReminders(10).isEmpty());
+  }
 };
 
 int main(int argc, char** argv) {

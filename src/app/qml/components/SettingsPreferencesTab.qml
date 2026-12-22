@@ -230,6 +230,19 @@ ScrollView {
                                                                  value)
                     }
                 }
+                AppTextField {
+                    objectName: "customConferenceUrlTemplate"
+                    Layout.fillWidth: true
+                    text: String(tab.drawer.preferences.customConferenceUrlTemplate || "")
+                    placeholderText: "https://meet.jit.si/OmaCalendar-{id}"
+                    label: qsTr("Video call link template")
+                    inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: qsTr("Used by Add video call link on CalDAV and local calendars. {id} becomes a random room name.")
+                    onEditingFinished: tab.drawer.preferenceChanged(
+                        "customConferenceUrlTemplate", text.trim())
+                }
             }
         }
 

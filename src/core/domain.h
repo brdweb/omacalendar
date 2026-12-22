@@ -265,6 +265,15 @@ QString invitationFingerprint(const Event& event);
 // |timeZone| is not a known Windows zone id.
 QString ianaIdForWindowsTimeZone(const QString& timeZone);
 
+// Validates an external web link (absolute URL with a host, HTTPS only when
+// requireHttps is true) and returns its encoded string, or empty if unsafe.
+[[nodiscard]] QString safeWebUrl(const QString& value, bool requireHttps = false);
+
+// Scans plain text (a URL, location, or description) for a known video
+// conferencing HTTPS link (Google Meet, Teams, Jitsi, Whereby, Zoom, Webex,
+// BigBlueButton). Returns the first safe HTTPS link found, or empty.
+[[nodiscard]] QString detectedMeetingUrl(const QString& text);
+
 // RFC 5545 recurrence IDs are commonly represented in either iCalendar basic
 // form (20260904T090000), ISO form, or with TZID/RANGE parameters.  Providers
 // are allowed to choose any of those equivalent spellings.  These helpers

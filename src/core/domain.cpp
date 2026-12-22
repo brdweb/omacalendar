@@ -3,8 +3,10 @@
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSet>
 #include <QTimeZone>
+#include <QUrl>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
@@ -339,6 +341,50 @@ QString ianaIdForWindowsTimeZone(const QString& timeZone) {
     return {};
   }
   return QString::fromUtf8(QTimeZone::windowsIdToDefaultIanaId(timeZone.toUtf8()));
+}
+
+QString safeWebUrl(const QString& value, const bool requireHttps) {
+  const QUrl url(value.trimmed());
+  const QString scheme = url.scheme().toLower();
+  const bool permittedScheme = scheme == QStringLiteral("https") ||
+                               (!requireHttps && scheme == QStringLiteral("http"));
+  return url.isValid() && permittedScheme && !url.host().isEmpty()
+             ? url.toString(QUrl::FullyEncoded)
+             : QString{};
+}
+
+QString detectedMeetingUrl(const QString& text) {
+  if (text.isEmpty()) {
+    return {};
+  }
+  static const QRegularExpression urlExpression(
+      QStringLiteral("https://[^\\s<>\\\"']+"),
+      QRegularExpression::CaseInsensitiveOption);
+  auto match = urlExpression.globalMatch(text);
+  while (match.hasNext()) {
+    QString candidate = match.next().captured();
+    while (!candidate.isEmpty() &&
+           QStringLiteral(".,;:!?)]}").contains(candidate.back())) {
+      candidate.chop(1);
+    }
+    const QUrl url(candidate);
+    const QString host = url.host().toLower();
+    const bool knownProvider = host == QStringLiteral("meet.google.com") ||
+                               host == QStringLiteral("teams.microsoft.com") ||
+                               host == QStringLiteral("teams.live.com") ||
+                               host == QStringLiteral("meet.jit.si") ||
+                               host == QStringLiteral("whereby.com") ||
+                               host == QStringLiteral("zoom.us") ||
+                               host.endsWith(QStringLiteral(".zoom.us")) ||
+                               host == QStringLiteral("webex.com") ||
+                               host.endsWith(QStringLiteral(".webex.com")) ||
+                               host == QStringLiteral("bigbluebutton.org") ||
+                               host.endsWith(QStringLiteral(".bigbluebutton.org"));
+    if (knownProvider) {
+      return safeWebUrl(candidate, true);
+    }
+  }
+  return {};
 }
 
 qint64 clampedReminderOffsetMinutes(const qint64 minutes) {

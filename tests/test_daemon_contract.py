@@ -1761,6 +1761,50 @@ def run_tasks_contract(harness: DaemonHarness) -> None:
             "taskLists.setEnabled did not hide the list")
     harness.call("taskLists.setEnabled", {"listId": "local-tasks", "enabled": True})
 
+    # Local task list CRUD, move, search query, and recurring nextTask.
+    work_list = harness.call("taskLists.upsert", {"list": {"name": "Work", "color": "#7aa2f7"}})
+    require(work_list["name"] == "Work" and work_list["id"] != "local-tasks",
+            f"taskLists.upsert failed: {work_list}")
+    recur = harness.call("tasks.create", {"task": {
+        "listId": work_list["id"], "title": "Standup prep",
+        "dueDate": "2026-11-10", "recurrenceRule": "FREQ=WEEKLY;COUNT=2",
+    }})
+    queried = harness.call("tasks.list", {"query": "Standup"})["tasks"]
+    require([t["id"] for t in queried] == [recur["id"]], f"tasks.list query failed: {queried}")
+    moved_task = harness.call("tasks.move", {"taskId": recur["id"],
+                                             "targetListId": "local-tasks"})
+    require(moved_task["listId"] == "local-tasks", f"tasks.move failed: {moved_task}")
+    updated_move = harness.call("tasks.update", {"task": {
+        "id": recur["id"], "listId": work_list["id"], "completed": True,
+    }})
+    require(updated_move["listId"] == work_list["id"] and updated_move.get("nextTask"),
+            f"tasks.update move+complete failed: {updated_move}")
+    reminders_list = harness.call("reminders.list", {"limit": 50})["reminders"]
+    task_rems = [r for r in reminders_list if r.get("kind") == "task"]
+    require(len(task_rems) >= 1, f"reminders.list missing task reminder: {reminders_list}")
+    rid = task_rems[0]["id"]
+    snoozed = harness.call("reminders.snooze", {"reminderId": rid, "minutes": 15, "kind": "task"})
+    require(snoozed.get("snoozed") is True and snoozed.get("kind") == "task",
+            f"reminders.snooze task failed: {snoozed}")
+    dismissed = harness.call("reminders.dismiss", {"reminderId": rid, "kind": "task"})
+    require(dismissed.get("dismissed") is True and dismissed.get("kind") == "task",
+            f"reminders.dismiss task failed: {dismissed}")
+    harness.call("taskLists.remove", {"listId": work_list["id"]})
+
+    # Rename local calendar via calendars.updatePreferences.
+    default_cal = next(c for c in harness.call("calendars.list", {})["calendars"]
+                       if c["id"] == "local-default")
+    renamed = harness.call("calendars.updatePreferences", {
+        "calendarId": "local-default", "name": "Personal Local",
+    })
+    require(renamed.get("name") == "Personal Local",
+            f"local calendar rename failed: {renamed}")
+    harness.call("calendars.updatePreferences", {
+        "calendarId": "local-default", "name": default_cal["name"],
+    })
+    assert_ipc_error(harness.call_error("ics.update", {"accountId": "missing"}),
+                     "ics_update_failed", "ics.update missing account")
+
 
 def run_settings_get_many_contract(harness: DaemonHarness) -> None:
     harness.call("settings.set", {"key": "workDayStart", "value": 7})

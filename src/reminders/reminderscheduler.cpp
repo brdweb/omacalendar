@@ -376,6 +376,29 @@ void ReminderScheduler::extendHorizonChunk() {
   emit reminderStateChanged();
 }
 
+bool ReminderScheduler::isInQuietHours(const QDateTime& utcNow) const {
+  if (m_database == nullptr || !m_database->isOpen()) {
+    return false;
+  }
+  const QJsonValue enabledVal =
+      m_database->setting(QStringLiteral("quietHoursEnabled"), false);
+  const bool enabled =
+      enabledVal.toBool() || enabledVal.toString() == QStringLiteral("true");
+  if (!enabled) {
+    return false;
+  }
+  const int startHour = std::clamp(
+      m_database->setting(QStringLiteral("quietHoursStart"), 22).toInt(22), 0, 23);
+  const int endHour = std::clamp(
+      m_database->setting(QStringLiteral("quietHoursEnd"), 7).toInt(7), 0, 23);
+  if (startHour == endHour) {
+    return false;
+  }
+  const int hour = utcNow.toLocalTime().time().hour();
+  return startHour > endHour ? (hour >= startHour || hour < endHour)
+                             : (hour >= startHour && hour < endHour);
+}
+
 void ReminderScheduler::checkNow() {
   if (m_sleeping || m_database == nullptr || !m_database->isOpen() ||
       m_backend == nullptr) {
@@ -388,6 +411,23 @@ void ReminderScheduler::checkNow() {
     emit notificationError(QStringLiteral("recovery"), error);
     return;
   }
+  if (!m_database->recoverExpiredTaskReminderDeliveries(current, &error)) {
+    emit notificationError(QStringLiteral("task-recovery"), error);
+    return;
+  }
+  if (isInQuietHours(current)) {
+    return;
+  }
+  if (!m_deferredCalendarIds.isEmpty()) {
+    const QStringList deferred = std::exchange(m_deferredCalendarIds, {});
+    QStringList initializedCalendarIds;
+    for (const QString& calendarId : deferred) {
+      if (m_initializedInvitationCalendars.contains(calendarId)) {
+        initializedCalendarIds.append(calendarId);
+      }
+    }
+    scanInvitations(initializedCalendarIds);
+  }
   const qint64 dismissed =
       m_database->dismissStaleReminders(current, kStaleReminderGraceSeconds, &error);
   if (dismissed < 0) {
@@ -398,7 +438,8 @@ void ReminderScheduler::checkNow() {
     emit reminderStateChanged();
   }
   for (auto iterator = m_pending.begin(); iterator != m_pending.end();) {
-    if (iterator->kind == DeliveryKind::Reminder &&
+    if ((iterator->kind == DeliveryKind::Reminder ||
+         iterator->kind == DeliveryKind::TaskReminder) &&
         iterator->leaseExpiresAt.isValid() && iterator->leaseExpiresAt <= current) {
       iterator = m_pending.erase(iterator);
     } else {
@@ -415,6 +456,24 @@ void ReminderScheduler::checkNow() {
   for (const ReminderJob& reminder : due) {
     progressed = deliver(reminder) || progressed;
   }
+  const QJsonValue taskRemindersEnabledVal =
+      m_database->setting(QStringLiteral("taskRemindersEnabled"), true);
+  const bool taskRemindersEnabled =
+      taskRemindersEnabledVal.isUndefined() || taskRemindersEnabledVal.isNull() ||
+      taskRemindersEnabledVal.toBool() ||
+      taskRemindersEnabledVal.toString() == QStringLiteral("true");
+  if (taskRemindersEnabled) {
+    QString taskError;
+    const QList<TaskReminderJob> dueTasks =
+        m_database->dueTaskReminders(current, 100, &taskError);
+    if (!taskError.isEmpty()) {
+      emit notificationError(QStringLiteral("task-reminder-query"), taskError);
+    } else {
+      for (const TaskReminderJob& reminder : dueTasks) {
+        progressed = deliverTask(reminder) || progressed;
+      }
+    }
+  }
   // A full window with progress means a backlog is still waiting; drain it on
   // the next loop turn instead of waiting a whole timer interval. Without
   // progress (e.g. a failing backend) the timer interval applies instead.
@@ -424,7 +483,7 @@ void ReminderScheduler::checkNow() {
 }
 
 void ReminderScheduler::eventsChanged(const QStringList& calendarIds) {
-  if (m_sleeping) {
+  if (m_sleeping || isInQuietHours(now())) {
     for (const QString& calendarId : calendarIds) {
       if (!m_deferredCalendarIds.contains(calendarId)) {
         m_deferredCalendarIds.append(calendarId);
@@ -441,6 +500,8 @@ void ReminderScheduler::eventsChanged(const QStringList& calendarIds) {
   scanInvitations(initializedCalendarIds);
   checkNow();
 }
+
+void ReminderScheduler::tasksChanged(const QStringList&) { checkNow(); }
 
 void ReminderScheduler::syncCompleted(const QString& accountId) {
   if (m_database == nullptr || !m_database->isOpen() || accountId.isEmpty()) {
@@ -551,6 +612,9 @@ bool ReminderScheduler::deliver(const ReminderJob& reminder) {
   pending.deliveryToken = deliveryToken;
   pending.leaseExpiresAt = leaseExpiresAt;
   pending.joinUrl = meetingUrl(event.conferenceUrl);
+  if (!pending.joinUrl.isValid()) {
+    pending.joinUrl = meetingUrl(detectedMeetingUrl(event.url));
+  }
   if (!event.allDay) {
     const QDateTime occurrence = dateTimeFromIso(reminder.occurrenceId);
     pending.occurrenceStart = occurrence.isValid() ? occurrence : event.startUtc;
@@ -561,6 +625,72 @@ bool ReminderScheduler::deliver(const ReminderJob& reminder) {
   notification.deliveryToken = deliveryToken;
   m_backend->send(notification);
   return true;
+}
+
+bool ReminderScheduler::deliverTask(const TaskReminderJob& reminder) {
+  const Task task = m_database->task(reminder.taskId);
+  if (task.id.isEmpty() || task.deleted || task.completed) {
+    if (m_database->dismissTaskReminder(reminder.id)) {
+      emit reminderStateChanged();
+    }
+    return false;
+  }
+  const QDateTime claimedAt = now();
+  const QDateTime leaseExpiresAt = claimedAt.addSecs(kReminderClaimLeaseSeconds);
+  const QString deliveryToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  bool claimed = false;
+  QString error;
+  if (!m_database->claimTaskReminderDelivery(reminder.id, deliveryToken, claimedAt,
+                                             leaseExpiresAt, &claimed, &error)) {
+    emit notificationError(reminder.fingerprint, error);
+    return false;
+  }
+  if (!claimed) {
+    return false;
+  }
+  PendingDelivery pending;
+  pending.kind = DeliveryKind::TaskReminder;
+  pending.reminderId = reminder.id;
+  pending.taskId = task.id;
+  pending.fingerprint = reminder.fingerprint;
+  pending.deliveryToken = deliveryToken;
+  pending.leaseExpiresAt = leaseExpiresAt;
+  m_pending.insert(deliveryToken, pending);
+  CalendarNotification notification = taskReminderNotification(task, reminder);
+  notification.deliveryToken = deliveryToken;
+  m_backend->send(notification);
+  return true;
+}
+
+CalendarNotification ReminderScheduler::taskReminderNotification(
+    const Task& task, const TaskReminderJob& reminder) const {
+  CalendarNotification notification;
+  notification.fingerprint = reminder.fingerprint;
+  const QString privacy = notificationPrivacy(m_database);
+  const QString title =
+      task.title.trimmed().isEmpty() ? tr("Task due") : task.title.trimmed();
+  notification.summary = tr("Task reminder");
+  if (privacy == QStringLiteral("full_details")) {
+    notification.summary = title;
+    notification.body = task.dueUtc.isValid()
+                            ? reminderStartLabel(task.dueUtc.toLocalTime())
+                            : tr("Due %1").arg(task.dueDate.toString(Qt::ISODate));
+  } else if (privacy == QStringLiteral("title_only")) {
+    notification.summary = title;
+  } else {
+    notification.body = tr("A task is due");
+  }
+  notification.actions = {QStringLiteral("default"),      tr("Open"),
+                          QStringLiteral("completeTask"), tr("Mark done"),
+                          QStringLiteral("snooze15"),     tr("Snooze 15 min"),
+                          QStringLiteral("snooze60"),     tr("Snooze 1 hour"),
+                          QStringLiteral("dismiss"),      tr("Dismiss")};
+  notification.hints = {
+      {QStringLiteral("desktop-entry"), QString::fromLatin1(kDesktopEntry)},
+      {QStringLiteral("category"), QStringLiteral("x-omacalendar.task")},
+      {QStringLiteral("x-omacalendar-fingerprint"), notification.fingerprint},
+  };
+  return notification;
 }
 
 bool ReminderScheduler::baselineInvitations(const QStringList& calendarIds) {
@@ -916,6 +1046,9 @@ void ReminderScheduler::onNotificationResult(const QString& fingerprint,
     if (delivery.kind == DeliveryKind::Reminder) {
       m_database->releaseReminderDelivery(delivery.reminderId, delivery.deliveryToken,
                                           &databaseError);
+    } else if (delivery.kind == DeliveryKind::TaskReminder) {
+      m_database->releaseTaskReminderDelivery(delivery.reminderId,
+                                              delivery.deliveryToken, &databaseError);
     } else if (delivery.kind == DeliveryKind::InvitationDigest) {
       for (const QString& memberFingerprint :
            std::as_const(delivery.memberFingerprints)) {
@@ -936,6 +1069,9 @@ void ReminderScheduler::onNotificationResult(const QString& fingerprint,
   const bool persisted =
       delivery.kind == DeliveryKind::Reminder
           ? m_database->finishReminderDelivery(
+                delivery.reminderId, delivery.deliveryToken, now(), &databaseError)
+      : delivery.kind == DeliveryKind::TaskReminder
+          ? m_database->finishTaskReminderDelivery(
                 delivery.reminderId, delivery.deliveryToken, now(), &databaseError)
       : delivery.kind == DeliveryKind::InvitationDigest
           ? finishDigestMembers(delivery, &databaseError)
@@ -999,6 +1135,25 @@ void ReminderScheduler::onActionInvoked(const uint notificationId,
   } else if (action == QStringLiteral("dismiss") &&
              delivery.kind == DeliveryKind::Reminder) {
     changed = m_database->dismissReminder(delivery.reminderId);
+  } else if (action == QStringLiteral("completeTask") &&
+             delivery.kind == DeliveryKind::TaskReminder) {
+    Task task = m_database->task(delivery.taskId);
+    if (!task.id.isEmpty() && !task.completed) {
+      task.completed = true;
+      QString saveError;
+      if (m_database->saveLocalTask(&task, -1, &saveError)) {
+        changed = true;
+        emit taskCompletedFromNotification(task.listId);
+      }
+    }
+  } else if (action.startsWith(QStringLiteral("snooze")) &&
+             delivery.kind == DeliveryKind::TaskReminder) {
+    bool ok = false;
+    const int minutes = action.sliced(6).toInt(&ok);
+    changed = ok && m_database->snoozeTaskReminder(delivery.reminderId, minutes, now());
+  } else if (action == QStringLiteral("dismiss") &&
+             delivery.kind == DeliveryKind::TaskReminder) {
+    changed = m_database->dismissTaskReminder(delivery.reminderId);
   } else if (action == QStringLiteral("default")) {
     if (m_linkOpener) {
       m_linkOpener(eventDeepLink(delivery));
@@ -1015,6 +1170,10 @@ QUrl ReminderScheduler::eventDeepLink(const PendingDelivery& delivery) const {
   url.setScheme(QStringLiteral("omacalendar"));
   if (delivery.kind == DeliveryKind::InvitationDigest) {
     url.setHost(QStringLiteral("invitations"));
+    return url;
+  }
+  if (delivery.kind == DeliveryKind::TaskReminder) {
+    url.setHost(QStringLiteral("tasks"));
     return url;
   }
   url.setHost(QStringLiteral("event"));

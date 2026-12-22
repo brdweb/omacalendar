@@ -3874,6 +3874,216 @@ class DatabaseTest final : public QObject {
     QCOMPARE(ranged.at(3).startUtc.time(), QTime(11, 0));
     QCOMPARE(ranged.at(3).startUtc.secsTo(ranged.at(3).endUtc), 5400);
   }
+
+  void taskListsSubtasksMoveRecurrenceSearchAndReminders() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString dbPath = directory.filePath(QStringLiteral("tasks-v22.sqlite"));
+    Database db;
+    QString error;
+    QVERIFY2(db.open(dbPath, &error), qPrintable(error));
+
+    // Built-in local-tasks cannot be removed.
+    QVERIFY(!db.removeLocalTaskList(QString::fromLatin1(kLocalTaskListId), &error));
+
+    // Local task list CRUD.
+    TaskList work;
+    work.name = QStringLiteral("Work");
+    work.color = QStringLiteral("#7aa2f7");
+    QVERIFY2(db.upsertLocalTaskList(&work, &error), qPrintable(error));
+    QVERIFY(!work.id.isEmpty());
+    work.name = QStringLiteral("Work Updated");
+    QVERIFY2(db.upsertLocalTaskList(&work, &error), qPrintable(error));
+    QCOMPARE(db.taskList(work.id).name, QStringLiteral("Work Updated"));
+
+    // Remote list edits/removals via local helpers are rejected.
+    Account remote = makeAccount("remote-tasks-acc", "Remote");
+    QVERIFY2(db.upsertAccount(remote, &error), qPrintable(error));
+    TaskList remoteList;
+    remoteList.id = QStringLiteral("remote-list-1");
+    remoteList.accountId = remote.id;
+    remoteList.remoteId = QStringLiteral("r1");
+    remoteList.name = QStringLiteral("Remote List");
+    remoteList.capabilities = {{QStringLiteral("createTask"), true}};
+    QVERIFY2(db.upsertTaskList(remoteList, &error), qPrintable(error));
+    TaskList badLocal = remoteList;
+    badLocal.name = QStringLiteral("Hack");
+    QVERIFY(!db.upsertLocalTaskList(&badLocal, &error));
+    QVERIFY(!db.removeLocalTaskList(remoteList.id, &error));
+
+    // Subtask parent validation and cycle rejection.
+    Task parent;
+    parent.listId = QString::fromLatin1(kLocalTaskListId);
+    parent.title = QStringLiteral("Plan trip 100%_done");
+    parent.notes = QStringLiteral("Book hotel");
+    parent.dueDate = QDate(2027, 7, 1);
+    QVERIFY2(db.saveLocalTask(&parent, -1, &error), qPrintable(error));
+    Task child;
+    child.listId = parent.listId;
+    child.parentId = parent.id;
+    child.title = QStringLiteral("Pack bags");
+    QVERIFY2(db.saveLocalTask(&child, -1, &error), qPrintable(error));
+    // Self-parent and cycle must fail.
+    Task selfLoop = parent;
+    selfLoop.parentId = parent.id;
+    QVERIFY(!db.saveLocalTask(&selfLoop, -1, &error));
+    Task cycle = parent;
+    cycle.parentId = child.id;
+    QVERIFY(!db.saveLocalTask(&cycle, -1, &error));
+    // Cross-list parent must fail.
+    Task wrongList;
+    wrongList.listId = work.id;
+    wrongList.parentId = parent.id;
+    wrongList.title = QStringLiteral("Invalid child");
+    QVERIFY(!db.saveLocalTask(&wrongList, -1, &error));
+
+    // Search escapes SQL LIKE wildcards.
+    TaskQuery searchQuery;
+    searchQuery.searchText = QStringLiteral("100%_");
+    const QList<Task> found = db.tasks(searchQuery, &error);
+    QCOMPARE(found.size(), 1);
+    QCOMPARE(found.first().id, parent.id);
+
+    // Local-to-local move preserves id and detaches children.
+    Task movedLocal;
+    QVERIFY2(db.moveLocalTask(parent.id, work.id, -1, &movedLocal, &error),
+             qPrintable(error));
+    QCOMPARE(movedLocal.id, parent.id);
+    QCOMPARE(movedLocal.listId, work.id);
+    QVERIFY(db.task(child.id).parentId.isEmpty());
+
+    // Moving involving a remote list creates at destination then removes source.
+    Task movedRemote;
+    QVERIFY2(db.moveLocalTask(parent.id, remoteList.id, -1, &movedRemote, &error),
+             qPrintable(error));
+    QVERIFY(movedRemote.id != parent.id);
+    QCOMPARE(movedRemote.listId, remoteList.id);
+    QVERIFY(db.task(parent.id).id.isEmpty());
+
+    // Recurring task spawn respects COUNT=2 and terminates at COUNT=1.
+    Task recur;
+    recur.listId = work.id;
+    recur.title = QStringLiteral("Weekly sync");
+    recur.dueDate = QDate(2027, 7, 5);
+    recur.recurrenceRule = QStringLiteral("FREQ=WEEKLY;COUNT=2");
+    QVERIFY2(db.saveLocalTask(&recur, -1, &error), qPrintable(error));
+    recur.completed = true;
+    Task spawned;
+    QVERIFY2(db.saveLocalTask(&recur, -1, &error, &spawned), qPrintable(error));
+    QVERIFY(!spawned.id.isEmpty());
+    QCOMPARE(spawned.dueDate, QDate(2027, 7, 12));
+    QCOMPARE(spawned.recurrenceRule, QStringLiteral("FREQ=WEEKLY;COUNT=1"));
+    spawned.completed = true;
+    Task shouldBeEmpty;
+    QVERIFY2(db.saveLocalTask(&spawned, -1, &error, &shouldBeEmpty), qPrintable(error));
+    QVERIFY(shouldBeEmpty.id.isEmpty());
+
+    // Task reminders CRUD, rebuildAllTaskReminderJobs,
+    // claim/recover/finish/snooze/dismiss.
+    Task dueTask;
+    dueTask.listId = work.id;
+    dueTask.title = QStringLiteral("Submit report");
+    dueTask.dueDate = QDate(2027, 7, 10);
+    QVERIFY2(db.saveLocalTask(&dueTask, -1, &error), qPrintable(error));
+    QVERIFY2(db.setSetting(QStringLiteral("taskReminderHour"), 14, &error),
+             qPrintable(error));
+    QVERIFY2(db.rebuildAllTaskReminderJobs(&error), qPrintable(error));
+    QList<TaskReminderJob> jobs = db.taskReminders(10, &error);
+    const auto it = std::find_if(
+        jobs.cbegin(), jobs.cend(),
+        [&dueTask](const TaskReminderJob& j) { return j.taskId == dueTask.id; });
+    QVERIFY(it != jobs.cend());
+    const qint64 jobId = it->id;
+    const QDateTime fireAt = it->fireAt;
+    QCOMPARE(fireAt.toLocalTime().time().hour(), 14);
+    bool claimed = false;
+    QVERIFY2(db.claimTaskReminderDelivery(jobId, QStringLiteral("tok-1"), fireAt,
+                                          fireAt.addSecs(30), &claimed, &error),
+             qPrintable(error));
+    QVERIFY(claimed);
+    QVERIFY2(db.recoverExpiredTaskReminderDeliveries(fireAt.addSecs(60), &error),
+             qPrintable(error));
+    auto refreshed = db.taskReminders(10);
+    auto foundJob =
+        std::find_if(refreshed.cbegin(), refreshed.cend(),
+                     [jobId](const TaskReminderJob& j) { return j.id == jobId; });
+    QVERIFY(foundJob != refreshed.cend());
+    QCOMPARE(foundJob->state, QStringLiteral("pending"));
+    QVERIFY2(db.snoozeTaskReminder(jobId, 20, fireAt, &error), qPrintable(error));
+    refreshed = db.taskReminders(10);
+    foundJob =
+        std::find_if(refreshed.cbegin(), refreshed.cend(),
+                     [jobId](const TaskReminderJob& j) { return j.id == jobId; });
+    QVERIFY(foundJob != refreshed.cend());
+    QCOMPARE(foundJob->state, QStringLiteral("snoozed"));
+    QVERIFY2(db.claimTaskReminderDelivery(jobId, QStringLiteral("tok-2"),
+                                          fireAt.addSecs(1200), fireAt.addSecs(1260),
+                                          &claimed, &error),
+             qPrintable(error));
+    QVERIFY(claimed);
+    QVERIFY2(db.finishTaskReminderDelivery(jobId, QStringLiteral("tok-2"),
+                                           fireAt.addSecs(1205), &error),
+             qPrintable(error));
+    refreshed = db.taskReminders(10);
+    QVERIFY(std::none_of(refreshed.cbegin(), refreshed.cend(),
+                         [jobId](const TaskReminderJob& j) { return j.id == jobId; }));
+
+    // Delete custom local task list succeeds.
+    QVERIFY2(db.removeLocalTaskList(work.id, &error), qPrintable(error));
+    QVERIFY(db.taskList(work.id).id.isEmpty());
+  }
+
+  void idempotentTaskSchemaUpgradeOnSchema4Database() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("legacy-v4.sqlite"));
+    {
+      Database initial;
+      QString error;
+      QVERIFY2(initial.open(path, &error), qPrintable(error));
+      initial.close();
+    }
+    const QString connName = QStringLiteral("strip-v4-conn");
+    {
+      QSqlDatabase raw = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+      raw.setDatabaseName(path);
+      QVERIFY(raw.open());
+      QSqlQuery q(raw);
+      QVERIFY(q.exec(QStringLiteral("DROP TABLE task_reminder_jobs")));
+      QVERIFY(q.exec(QStringLiteral("DROP TABLE tasks")));
+      QVERIFY(q.exec(QStringLiteral(
+          "CREATE TABLE tasks ("
+          "id TEXT PRIMARY KEY, list_id TEXT NOT NULL, remote_id TEXT NOT NULL DEFAULT "
+          "'',"
+          "uid TEXT NOT NULL DEFAULT '', etag TEXT NOT NULL DEFAULT '',"
+          "title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',"
+          "due_date TEXT NOT NULL DEFAULT '', due_utc TEXT NOT NULL DEFAULT '',"
+          "completed INTEGER NOT NULL DEFAULT 0, completed_at TEXT NOT NULL DEFAULT '',"
+          "priority INTEGER NOT NULL DEFAULT 0, parent_id TEXT NOT NULL DEFAULT '',"
+          "position TEXT NOT NULL DEFAULT '', raw_payload TEXT NOT NULL DEFAULT '',"
+          "raw_format TEXT NOT NULL DEFAULT '', dirty INTEGER NOT NULL DEFAULT 0,"
+          "deleted INTEGER NOT NULL DEFAULT 0, pending_operation TEXT NOT NULL DEFAULT "
+          "'',"
+          "local_revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL,"
+          "updated_at TEXT NOT NULL)")));
+      QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 4")));
+      raw.close();
+    }
+    QSqlDatabase::removeDatabase(connName);
+
+    Database upgraded;
+    QString error;
+    QVERIFY2(upgraded.open(path, &error), qPrintable(error));
+    QCOMPARE(upgraded.schemaVersion(), kDatabaseSchemaVersion);
+    Task task;
+    task.listId = QString::fromLatin1(kLocalTaskListId);
+    task.title = QStringLiteral("After upgrade");
+    task.dueDate = QDate(2027, 8, 1);
+    task.recurrenceRule = QStringLiteral("FREQ=DAILY");
+    QVERIFY2(upgraded.saveLocalTask(&task, -1, &error), qPrintable(error));
+    QCOMPARE(upgraded.task(task.id).recurrenceRule, QStringLiteral("FREQ=DAILY"));
+    QCOMPARE(upgraded.taskReminders(10).size(), 1);
+  }
 };
 
 QTEST_MAIN(DatabaseTest)

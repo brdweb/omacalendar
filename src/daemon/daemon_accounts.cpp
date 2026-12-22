@@ -510,6 +510,32 @@ QJsonValue Daemon::onCalendarsUpdatePreferences(const QJsonObject& params,
   const bool ignoreAlerts =
       params.value(QStringLiteral("ignoreAlerts")).toBool(current.ignoreAlerts);
   QString dbError;
+  if (params.contains(QStringLiteral("name"))) {
+    const Account owner = m_database.account(current.accountId, &dbError);
+    if (owner.provider != ProviderKind::Local) {
+      if (error != nullptr) {
+        *error = {QStringLiteral("unsupported"),
+                  QStringLiteral("Only local calendars can be renamed"), false};
+      }
+      return {};
+    }
+    const QString nextName = params.value(QStringLiteral("name")).toString().trimmed();
+    if (nextName.isEmpty()) {
+      if (error != nullptr) {
+        *error = {QStringLiteral("invalid_params"),
+                  QStringLiteral("Calendar name cannot be empty"), false};
+      }
+      return {};
+    }
+    Calendar renamed = current;
+    renamed.name = nextName;
+    if (!m_database.upsertCalendar(renamed, &dbError)) {
+      if (error != nullptr) {
+        *error = {QStringLiteral("database_error"), dbError, false};
+      }
+      return {};
+    }
+  }
   if (!m_database.updateCalendarPreferences(calendarId, enabled, colorOverride,
                                             position, ignoreAlerts, &dbError)) {
     if (error != nullptr) {

@@ -683,6 +683,8 @@ ApplicationWindow {
         workDayEnd: Number(window.preferences.workDayEnd || 18)
         timeFormat: String(window.preferences.timeFormat || "system")
         firstDayOfWeek: window.firstDayOfWeek
+        customConferenceUrlTemplate: String(
+            window.preferences.customConferenceUrlTemplate || "")
         onSaveRequested: (value, options) => window.saveEvent(value, options)
         onRemoveRequested: (eventId, options) => window.removeEvent(eventId, options)
         onDuplicateRequested: value => window.duplicateEvent(value)

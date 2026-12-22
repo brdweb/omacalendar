@@ -100,45 +100,6 @@ QJsonArray sanitizedAttendees(const QJsonArray& attendees) {
   return result;
 }
 
-QString safeWebUrl(const QString& value, const bool requireHttps = false) {
-  const QUrl url(value);
-  const QString scheme = url.scheme().toLower();
-  const bool permittedScheme = scheme == QStringLiteral("https") ||
-                               (!requireHttps && scheme == QStringLiteral("http"));
-  return url.isValid() && permittedScheme && !url.host().isEmpty()
-             ? url.toString(QUrl::FullyEncoded)
-             : QString{};
-}
-
-QString detectedMeetingUrl(const QString& text) {
-  static const QRegularExpression urlExpression(
-      QStringLiteral("https://[^\\s<>\\\"']+"),
-      QRegularExpression::CaseInsensitiveOption);
-  auto match = urlExpression.globalMatch(text);
-  while (match.hasNext()) {
-    QString candidate = match.next().captured();
-    while (!candidate.isEmpty() &&
-           QStringLiteral(".,;:!?)]}").contains(candidate.back())) {
-      candidate.chop(1);
-    }
-    const QUrl url(candidate);
-    const QString host = url.host().toLower();
-    const bool knownProvider = host == QStringLiteral("meet.google.com") ||
-                               host == QStringLiteral("teams.microsoft.com") ||
-                               host == QStringLiteral("teams.live.com") ||
-                               host == QStringLiteral("meet.jit.si") ||
-                               host == QStringLiteral("whereby.com") ||
-                               host == QStringLiteral("zoom.us") ||
-                               host.endsWith(QStringLiteral(".zoom.us")) ||
-                               host == QStringLiteral("webex.com") ||
-                               host.endsWith(QStringLiteral(".webex.com"));
-    if (knownProvider) {
-      return safeWebUrl(candidate, true);
-    }
-  }
-  return {};
-}
-
 QString conferenceUrl(const QJsonObject& resource) {
   const QString hangout = safeWebUrl(stringValue(resource, "hangoutLink"), true);
   if (!hangout.isEmpty()) {
