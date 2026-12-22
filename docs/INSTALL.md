@@ -1,6 +1,6 @@
 # Install OmaCalendar
 
-OmaCalendar 2.2.0 supports current **Arch/Omarchy on x86-64**. Install the
+OmaCalendar 2.2.1 supports current **Arch/Omarchy on x86-64**. Install the
 native Arch package; no custom package repository is required. A working
 Linux Secret Service keyring is required for connected calendar accounts.
 
@@ -11,8 +11,8 @@ and SPDX software inventory; `curl` downloads the files.
 
 ```bash
 set -euo pipefail
-version=2.2.0
-package=omacalendar-2.2.0-1-x86_64.pkg.tar.zst
+version=2.2.1
+package=omacalendar-2.2.1-1-x86_64.pkg.tar.zst
 release_url="https://github.com/brdweb/omacalendar/releases/download/v${version}"
 curl -fLO "${release_url}/${package}"
 curl -fLO "${release_url}/SHA256SUMS"
@@ -45,17 +45,17 @@ Install the native app first, then follow the
 The app can close while the widget continues using the background service.
 
 To update a widget installed by `omacalendar-widgetctl`, use the version of
-the helper that pins v1.0.0. Restore the Omarchy clock first, then install the
+the helper that pins v1.2.0. Restore the Omarchy clock first, then install the
 new widget. Wait for a successful restore before running the install.
 
 ```sh
 omacalendar-widgetctl restore
 omacalendar-widgetctl install --source https://github.com/brdweb/omacalendar-widget.git \
-  --source-ref v1.0.0 --source-commit 631312a96da2a81b3e147b368f1b0b981a939629
+  --source-ref v1.2.0 --source-commit e69843c79b9875cf021b888197877d023beda13c
 ```
 
 For widgets installed directly from an archive or through Omarchy, see the
-[widget's update instructions](https://github.com/brdweb/omacalendar-widget/blob/v1.0.0/README.md#update-or-remove).
+[widget's update instructions](https://github.com/brdweb/omacalendar-widget/blob/v1.2.0/README.md#update-or-remove).
 
 ## Update
 
