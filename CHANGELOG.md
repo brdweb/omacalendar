@@ -4,6 +4,28 @@ All notable changes to OmaCalendar are recorded here. The project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and will use Semantic
 Versioning once public releases begin.
 
+## [2.2.1] - 2026-12-22
+
+A patch release preserving task due times across Google Tasks sync, Quick Add,
+and the CLI, and improving task editor usability. IPC remains 2.4 and the
+calendar database stays on schema 5.
+
+### Fixed
+
+- Preserve local task `dueUtc` (when `dueDate` matches), `priority`, and
+  `recurrenceRule` across Google Tasks uploads (`GoogleTaskSync::recordWrite` /
+  `Database::completeTaskWrite`) and remote pulls (`Database::applyRemoteTasks`),
+  clear stale `dueUtc` when Google changes `dueDate`, and rebuild task reminder
+  jobs on `completeTaskWrite`.
+- Save parsed time (`draft.startMinute`) as `dueUtc` in Quick Add `task:` mode
+  (defaulting `dueDate` to today when a time is entered without a date) and
+  resolve `#ListName` against writable task lists.
+- Default `dueDate` to today in the display timezone when
+  `omacalendarctl task-add --time` is invoked without `--due`.
+- Submit `TaskEditor` when pressing Enter in the due-date or due-time field, and
+  display a plain-text hint for Google Tasks lists explaining that time,
+  priority, and repeat stay on this device.
+
 ## [2.2.0] - 2026-12-22
 
 A feature release adding task parity and recurring tasks, meeting link

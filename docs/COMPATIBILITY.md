@@ -2,7 +2,8 @@
 
 | App version | IPC | Schema | Distribution |
 |---|---:|---:|---|
-| `2.2.0` | 2.4 | 5 | Current x86-64 Arch/Omarchy |
+| `2.2.1` | 2.4 | 5 | Current x86-64 Arch/Omarchy |
+| `2.2.0` | 2.4 | 5 | Previous x86-64 Arch/Omarchy release |
 | `2.1.0` | 2.3 | 4 | Previous x86-64 Arch/Omarchy release |
 | `2.0.2` | 2.2 | 3 | Previous x86-64 Arch/Omarchy release |
 | `2.0.1` | 2.2 | 3 | Earlier x86-64 Arch/Omarchy release |
