@@ -18,8 +18,8 @@ WIDGETCTL = REPOSITORY / "scripts" / "omacalendar-widgetctl"
 PLUGIN_ID = "org.omacalendar.widget"
 CLOCK_ID = "omarchy.clock"
 OFFICIAL_SOURCE = "https://github.com/brdweb/omacalendar-widget.git"
-OFFICIAL_REF = "v1.0.0"
-VERIFIED_COMMIT = "631312a96da2a81b3e147b368f1b0b981a939629"
+OFFICIAL_REF = "v1.2.0"
+VERIFIED_COMMIT = "e69843c79b9875cf021b888197877d023beda13c"
 
 
 FAKE_COMMAND = r'''#!/usr/bin/env python3

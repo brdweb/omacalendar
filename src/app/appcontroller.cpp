@@ -31,9 +31,9 @@ namespace omacalendar {
 namespace {
 
 constexpr auto kWidgetSourceUrl = "https://github.com/brdweb/omacalendar-widget.git";
-constexpr auto kWidgetSourceRef = "v1.0.0";
+constexpr auto kWidgetSourceRef = "v1.2.0";
 #ifndef OMACALENDAR_WIDGET_SOURCE_COMMIT
-#define OMACALENDAR_WIDGET_SOURCE_COMMIT "631312a96da2a81b3e147b368f1b0b981a939629"
+#define OMACALENDAR_WIDGET_SOURCE_COMMIT "e69843c79b9875cf021b888197877d023beda13c"
 #endif
 constexpr auto kWidgetSourceCommit = OMACALENDAR_WIDGET_SOURCE_COMMIT;
 

@@ -10,6 +10,11 @@ A patch release preserving task due times across Google Tasks sync, Quick Add,
 and the CLI, and improving task editor usability. IPC remains 2.4 and the
 calendar database stays on schema 5.
 
+### Changed
+
+- Update the built-in companion widget installer pin to `omacalendar-widget`
+  `v1.2.0` at commit `e69843c79b9875cf021b888197877d023beda13c`.
+
 ### Fixed
 
 - Preserve local task `dueUtc` (when `dueDate` matches), `priority`, and
