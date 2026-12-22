@@ -37,6 +37,11 @@ Item {
     Component { id: pdfExportFactory; Components.PdfExportDialog {} }
     Component { id: tasksPanelFactory; Components.TasksPanel {} }
     Component { id: taskEditorFactory; Components.TaskEditor {} }
+    Component { id: eventPopoverFactory; Components.EventPopover {} }
+    Component { id: eventContextMenuFactory; Components.EventContextMenu {} }
+    Component { id: goToDateFactory; Components.GoToDateDialog {} }
+    Component { id: commandPaletteFactory; Components.CommandPaletteDialog {} }
+    Component { id: eventTemplateFactory; Components.EventTemplateDialog {} }
     Component { id: shortcutsFactory; Components.AppShortcuts {} }
     Component { id: textFieldFactory; Components.AppTextField {} }
     Component { id: colorPickerFactory; Components.AppColorPicker {} }
@@ -3364,6 +3369,81 @@ Item {
             tryCompare(pdfDlg, "opened", true)
             verify(findChild(content, "pdfFirstDatePickerButton") !== null)
             pdfDlg.close()
+        }
+
+        function test_phase4_popover_palette_gotodate_and_quickadd() {
+            const content = scene.Window.window.contentItem
+            // EventPopover opens with inline Join/Edit actions.
+            const popover = createTemporaryObject(eventPopoverFactory, scene, {
+                "eventData": {"id": "ev-1", "summary": "Standup",
+                              "conferenceUrl": "https://meet.jit.si/demo",
+                              "startUtc": "2026-08-17T13:00:00.000Z",
+                              "endUtc": "2026-08-17T13:30:00.000Z",
+                              "attendees": [{"email": "a@example.test"}]}
+            })
+            popover.openFor(popover.eventData)
+            tryCompare(popover, "opened", true)
+            verify(findChild(content, "popoverJoinButton").visible)
+            verify(findChild(content, "popoverEditButton").visible)
+            popover.close()
+
+            // EventContextMenu instantiates color and move submenus cleanly.
+            const menu = createTemporaryObject(eventContextMenuFactory, scene, {
+                "writableCalendars": [{"id": "c1", "name": "Personal"},
+                                      {"id": "c2", "name": "Work"}]
+            })
+            verify(menu !== null)
+
+            // GoToDateDialog jumps on ISO input.
+            const goTo = createTemporaryObject(goToDateFactory, scene)
+            const chosenSpy = createTemporaryObject(signalSpyFactory, testCase, {
+                "target": goTo, "signalName": "dateChosen"})
+            goTo.openEmpty()
+            tryCompare(goTo, "opened", true)
+            findChild(content, "goToDateField").text = "2027-03-15"
+            goTo.submit()
+            compare(chosenSpy.count, 1)
+
+            // CommandPaletteDialog filters and triggers commands.
+            let ran = false
+            const palette = createTemporaryObject(commandPaletteFactory, scene, {
+                "commands": [{"group": "Views", "title": "Agenda view", "subtitle": "Alt+1",
+                              "action": function() { ran = true }}]
+            })
+            const cmdSpy = createTemporaryObject(signalSpyFactory, testCase, {
+                "target": palette, "signalName": "commandTriggered"})
+            palette.openEmpty()
+            tryCompare(palette, "opened", true)
+            palette.runCurrent()
+            compare(cmdSpy.count, 1)
+            cmdSpy.signalArguments[0][0].action()
+            verify(ran)
+
+            // EventTemplateDialog saves template name.
+            const tplDlg = createTemporaryObject(eventTemplateFactory, scene)
+            const tplSpy = createTemporaryObject(signalSpyFactory, testCase, {
+                "target": tplDlg, "signalName": "templateSaved"})
+            tplDlg.openFor({"title": "1:1"})
+            tryCompare(tplDlg, "opened", true)
+            findChild(content, "templateNameField").text = "Weekly 1:1"
+            tplDlg.submit()
+            compare(tplSpy.count, 1)
+            compare(tplSpy.signalArguments[0][0].name, "Weekly 1:1")
+
+            // DayView shows checkable due tasks when enabled.
+            const day = createTemporaryObject(dayFactory, scene, {
+                "width": 900, "height": 600, "currentDate": scene.referenceDate,
+                "events": [],
+                "taskLists": [{"id": "local-tasks", "name": "Tasks", "enabled": true}],
+                "tasks": [{"id": "dt-1", "listId": "local-tasks", "title": "Due task",
+                           "dueDate": "2026-08-17", "completed": false}],
+                "showTasksInCalendar": true
+            })
+            wait(0)
+            verify(findChild(day, "dayTask-dt-1") !== null)
+            day.showTasksInCalendar = false
+            wait(0)
+            verify(findChild(day, "dayTask-dt-1") === null)
         }
     }
 }

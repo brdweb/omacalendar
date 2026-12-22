@@ -46,6 +46,7 @@ ItemDelegate {
         return ""
     }
     signal editRequested(var eventData)
+    signal contextMenuRequested(var eventData)
     signal jumpRequested(var eventData)
 
     width: ListView.view ? ListView.view.width : 400
@@ -71,6 +72,11 @@ ItemDelegate {
     }
     Keys.onReturnPressed: jumpOnClick ? jumpRequested(eventData) : editRequested(eventData)
     Keys.onEnterPressed: jumpOnClick ? jumpRequested(eventData) : editRequested(eventData)
+
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: root.contextMenuRequested(root.eventData)
+    }
 
     Timer {
         id: jumpDelay

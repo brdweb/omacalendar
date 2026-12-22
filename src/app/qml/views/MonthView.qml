@@ -8,6 +8,7 @@ import OmaCalendar
 import "../components"
 import "../EventIndex.js" as EventIndex
 import "../DateRange.js" as DateRange
+import "../TaskGroups.js" as TaskGroups
 
 Item {
     id: root
@@ -23,7 +24,13 @@ Item {
     property bool hideWeekends: false
     property string timeFormat: "system"
     property var activeOverflowPopup: null
+    property var tasks: []
+    property var taskLists: []
+    property bool showTasksInCalendar: true
     signal eventActivated(var eventData)
+    signal eventContextMenuRequested(var eventData)
+    signal taskActivated(var taskData)
+    signal taskCompletionRequested(string taskId, bool completed)
     signal dateSelected(date dateValue)
     signal createRequested(date dateValue)
     signal eventDateChanged(var eventData, date dateValue)
@@ -117,6 +124,11 @@ Item {
                             + root.columnOffsets[index % root.columnOffsets.length]
                         readonly property date dateValue: root.addDays(root.gridStart, dayIndex)
                         readonly property var dayEvents: root.eventsForDate(dateValue)
+                        readonly property var dayTasks: root.showTasksInCalendar
+                                                        ? TaskGroups.dueOn(root.tasks,
+                                                                           root.taskLists,
+                                                                           TaskGroups.dayKey(dateValue))
+                                                        : []
                         readonly property bool inMonth: dateValue.getMonth()
                                                         === root.monthStart.getMonth()
                         Layout.fillWidth: true
@@ -232,6 +244,42 @@ Item {
                                     showTime: !modelData.allDay
                                     timeText: root.timeText(modelData, dayCell.dateValue)
                                     onActivated: value => root.eventActivated(value)
+                                    onContextMenuRequested: value => root.eventContextMenuRequested(value)
+                                }
+                            }
+
+                            Repeater {
+                                model: dayCell.dayTasks.slice(0, 1)
+                                delegate: RowLayout {
+                                    id: monthTaskRow
+                                    required property var modelData
+                                    objectName: "monthTask-" + dayCell.dayIndex + "-"
+                                                + String(modelData.id || "")
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    AppCheckBox {
+                                        checked: false
+                                        enabled: !TaskGroups.isReadOnly(root.taskLists,
+                                                                        monthTaskRow.modelData.listId)
+                                        Accessible.name: qsTr("Mark %1 done").arg(
+                                            String(monthTaskRow.modelData.title || ""))
+                                        onToggled: root.taskCompletionRequested(
+                                            String(monthTaskRow.modelData.id || ""), checked)
+                                    }
+                                    ItemDelegate {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 18
+                                        padding: 0
+                                        onClicked: root.taskActivated(monthTaskRow.modelData)
+                                        contentItem: Text {
+                                            textFormat: Text.PlainText
+                                            text: String(monthTaskRow.modelData.title || "")
+                                            color: Theme.mutedText
+                                            font.pixelSize: Theme.microFontSize
+                                            verticalAlignment: Text.AlignVCenter
+                                            elide: Text.ElideRight
+                                        }
+                                    }
                                 }
                             }
 
@@ -396,6 +444,11 @@ Item {
                                                     overflowPopup.closedByActivation = true
                                                     overflowPopup.close()
                                                     root.eventActivated(value)
+                                                }
+                                                onContextMenuRequested: value => {
+                                                    overflowPopup.closedByActivation = true
+                                                    overflowPopup.close()
+                                                    root.eventContextMenuRequested(value)
                                                 }
                                             }
 

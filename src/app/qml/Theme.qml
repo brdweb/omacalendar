@@ -67,6 +67,9 @@ QtObject {
     readonly property string glyphInvitation: "◇"
     readonly property string glyphCalendar: "◫"
     readonly property string glyphDragHandle: "≡"
+    readonly property string glyphRecurring: "↻"
+    readonly property string glyphVideo: "▷"
+    readonly property string glyphGuests: "◎"
 
     function alpha(colorValue, opacity) {
         return Qt.rgba(colorValue.r, colorValue.g, colorValue.b, opacity)

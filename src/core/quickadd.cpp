@@ -115,6 +115,40 @@ QuickAddDraft parseQuickAdd(const QString& input, const QDate& today) {
     draft.location = match.captured(1).trimmed();
   }
 
+  // Leading "task:" or "todo:" switches quick add into task mode.
+  if (const auto modeMatch =
+          take(&text, pattern(QStringLiteral("^\\s*(task|todo):\\s*")));
+      modeMatch.hasMatch()) {
+    draft.isTask = true;
+  }
+
+  // Optional reminder token: !0m, !15m, !1h, !2d, !1w (clamped to 366 days).
+  if (const auto reminderMatch =
+          take(&text, pattern(QStringLiteral("(?:^|\\s)!(\\d+)(m|h|d|w)(?=\\s|$)")));
+      reminderMatch.hasMatch()) {
+    bool ok = false;
+    const qint64 amount = reminderMatch.captured(1).toLongLong(&ok);
+    if (ok && amount >= 0) {
+      const QString unit = reminderMatch.captured(2).toLower();
+      const qint64 scale = unit == QStringLiteral("w")   ? 10080
+                           : unit == QStringLiteral("d") ? 1440
+                           : unit == QStringLiteral("h") ? 60
+                                                         : 1;
+      constexpr qint64 kMaxReminderMinutes = 366LL * 24LL * 60LL;
+      draft.reminderMinutes = amount > kMaxReminderMinutes / scale
+                                  ? static_cast<int>(kMaxReminderMinutes)
+                                  : static_cast<int>(amount * scale);
+    }
+  }
+
+  // Optional calendar target token: #Work or /Work.
+  if (const auto calMatch = take(
+          &text, pattern(QStringLiteral("(?:^|\\s)[#/]([A-Za-z][A-Za-z0-9_-]{0,63})"
+                                        "(?=\\s|$)")));
+      calMatch.hasMatch()) {
+    draft.calendarHint = calMatch.captured(1);
+  }
+
   int repeatWeekday = 0;
   if (const auto match =
           take(&text,
@@ -246,6 +280,48 @@ QuickAddDraft parseQuickAdd(const QString& input, const QDate& today) {
              dayMonth.hasMatch()) {
     draft.date = nextMonthDay(today, monthNumber(dayMonth.captured(2)),
                               dayMonth.captured(1).toInt());
+  } else if (const auto inPhrase =
+                 take(&text,
+                      pattern(QStringLiteral("\\bin\\s+(\\d+)\\s+"
+                                             "(day|days|week|weeks|month|months)\\b")));
+             inPhrase.hasMatch()) {
+    bool ok = false;
+    const qint64 amount = inPhrase.captured(1).toLongLong(&ok);
+    const QString unit = inPhrase.captured(2).toLower();
+    if (ok && amount >= 0) {
+      if (unit.startsWith(QLatin1Char('d')) && amount <= 3660) {
+        draft.date = today.addDays(static_cast<int>(amount));
+      } else if (unit.startsWith(QLatin1Char('w')) && amount <= 520) {
+        draft.date = today.addDays(static_cast<int>(amount * 7));
+      } else if (unit.startsWith(QLatin1Char('m')) && amount <= 120) {
+        draft.date = today.addMonths(static_cast<int>(amount));
+      }
+    }
+  } else if (const auto plusToken = take(
+                 &text, pattern(QStringLiteral("(?:^|\\s)\\+(\\d+)(d|w)(?=\\s|$)")));
+             plusToken.hasMatch()) {
+    bool ok = false;
+    const qint64 amount = plusToken.captured(1).toLongLong(&ok);
+    const bool weeks =
+        plusToken.captured(2).compare(QStringLiteral("w"), Qt::CaseInsensitive) == 0;
+    if (ok && amount >= 0 && amount <= (weeks ? 520 : 3660)) {
+      draft.date = today.addDays(static_cast<int>(weeks ? amount * 7 : amount));
+    }
+  } else if (const auto endMonth =
+                 take(&text, pattern(QStringLiteral("\\bend\\s+of\\s+month\\b")));
+             endMonth.hasMatch()) {
+    draft.date = QDate(today.year(), today.month(), today.daysInMonth());
+  } else if (const auto dayAfter =
+                 take(&text, pattern(QStringLiteral("\\bday\\s+after\\s+tomorrow\\b")));
+             dayAfter.hasMatch()) {
+    draft.date = today.addDays(2);
+  } else if (const auto nextPeriod =
+                 take(&text, pattern(QStringLiteral("\\bnext\\s+(week|month)\\b")));
+             nextPeriod.hasMatch()) {
+    draft.date = nextPeriod.captured(1).compare(QStringLiteral("month"),
+                                                Qt::CaseInsensitive) == 0
+                     ? today.addMonths(1)
+                     : today.addDays(7);
   } else if (const auto relative =
                  take(&text, pattern(QStringLiteral("\\b(today|tonight|tomorrow)\\b")));
              relative.hasMatch()) {

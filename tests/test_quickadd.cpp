@@ -10,6 +10,7 @@ class QuickAddTest final : public QObject {
  private slots:
   void parsesEverydayPhrases_data();
   void parsesEverydayPhrases();
+  void parsesCalendarReminderTaskAndRelativePhrases();
   void hugeDurationsAreIgnored();
 };
 
@@ -102,6 +103,53 @@ void QuickAddTest::parsesEverydayPhrases() {
   QCOMPARE(draft.endDate, endDate);
   QCOMPARE(draft.recurrenceRule, rule);
   QCOMPARE(draft.location, location);
+}
+
+void QuickAddTest::parsesCalendarReminderTaskAndRelativePhrases() {
+  const QDate today(2026, 9, 28);
+  const QuickAddDraft tagged =
+      parseQuickAdd(QStringLiteral("Sync #Work !15m tomorrow 10am"), today);
+  QCOMPARE(tagged.title, QStringLiteral("Sync"));
+  QCOMPARE(tagged.calendarHint, QStringLiteral("Work"));
+  QCOMPARE(tagged.reminderMinutes, 15);
+  QCOMPARE(tagged.date, QDate(2026, 9, 29));
+  QCOMPARE(tagged.startMinute, 600);
+  QVERIFY(!tagged.isTask);
+
+  QCOMPARE(parseQuickAdd(QStringLiteral("Plan /Personal !2h"), today).calendarHint,
+           QStringLiteral("Personal"));
+  QCOMPARE(parseQuickAdd(QStringLiteral("Plan !2h"), today).reminderMinutes, 120);
+  QCOMPARE(parseQuickAdd(QStringLiteral("Plan !2d"), today).reminderMinutes, 2880);
+  QCOMPARE(parseQuickAdd(QStringLiteral("Plan !1w"), today).reminderMinutes, 10080);
+  QCOMPARE(parseQuickAdd(QStringLiteral("Plan !0m"), today).reminderMinutes, 0);
+  QCOMPARE(parseQuickAdd(QStringLiteral("Plan !999999999w"), today).reminderMinutes,
+           527040);
+
+  const QuickAddDraft task =
+      parseQuickAdd(QStringLiteral("task: Renew passport in 2 weeks"), today);
+  QVERIFY(task.isTask);
+  QCOMPARE(task.title, QStringLiteral("Renew passport"));
+  QCOMPARE(task.date, today.addDays(14));
+
+  const QuickAddDraft todo =
+      parseQuickAdd(QStringLiteral("todo: Pay rent end of month"), today);
+  QVERIFY(todo.isTask);
+  QCOMPARE(todo.date, QDate(2026, 9, 30));
+
+  QCOMPARE(parseQuickAdd(QStringLiteral("Errand day after tomorrow"), today).date,
+           today.addDays(2));
+  QCOMPARE(parseQuickAdd(QStringLiteral("Errand in 3 days"), today).date,
+           today.addDays(3));
+  QCOMPARE(parseQuickAdd(QStringLiteral("Errand in 1 month"), today).date,
+           today.addMonths(1));
+  QCOMPARE(parseQuickAdd(QStringLiteral("Errand next week"), today).date,
+           today.addDays(7));
+  QCOMPARE(parseQuickAdd(QStringLiteral("Errand next month"), today).date,
+           today.addMonths(1));
+  QCOMPARE(parseQuickAdd(QStringLiteral("Errand +5d"), today).date, today.addDays(5));
+  QCOMPARE(parseQuickAdd(QStringLiteral("Errand +2w"), today).date, today.addDays(14));
+  QVERIFY(
+      !parseQuickAdd(QStringLiteral("Errand in 999999999 days"), today).date.isValid());
 }
 
 // Found by fuzz_quickadd: converting 7e10 minutes to int was undefined

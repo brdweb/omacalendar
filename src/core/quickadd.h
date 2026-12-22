@@ -12,6 +12,12 @@ struct QuickAddDraft {
   QString title;
   QString location;
   QString recurrenceRule;
+  // Optional calendar name hint parsed from #Work or /Work.
+  QString calendarHint;
+  // Optional reminder offset in minutes parsed from !15m, !1h, !1d, !1w. -1 = unset.
+  int reminderMinutes = -1;
+  // True when prefixed with "task:" or "todo:".
+  bool isTask = false;
   // The first day of the event; invalid when the text named no date.
   QDate date;
   // All-day events end on endDate, exclusive.

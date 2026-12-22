@@ -38,6 +38,7 @@ Control {
     property real pressX: 0
     property real pressY: 0
     signal activated(var eventData)
+    signal contextMenuRequested(var eventData)
     signal rescheduleRequested(var eventData, int startMinute,
                                int durationMinutes, int dayOffset)
     // Dropping above allDayDropY (in the parent's coordinates, typically the
@@ -164,15 +165,43 @@ Control {
                 anchors.bottomMargin: 5
                 spacing: 1
 
-                Text {
-                    textFormat: Text.PlainText
-                    objectName: "timelineEventSummary"
+                RowLayout {
                     Layout.fillWidth: true
-                    text: root.eventData.summary || qsTr("Untitled event")
-                    color: root.summaryColor
-                    font.pixelSize: Theme.smallFontSize
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
+                    spacing: 3
+                    Text {
+                        textFormat: Text.PlainText
+                        objectName: "timelineEventSummary"
+                        Layout.fillWidth: true
+                        text: root.eventData.summary || qsTr("Untitled event")
+                        color: root.summaryColor
+                        font.pixelSize: Theme.smallFontSize
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: Boolean(root.eventData.recurrenceRule
+                                         || root.eventData.recurrenceId)
+                        text: Theme.glyphRecurring
+                        color: root.detailColor
+                        font.pixelSize: Theme.microFontSize
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: Boolean(root.eventData.conferenceUrl
+                                         || root.eventData.url)
+                        text: Theme.glyphVideo
+                        color: root.detailColor
+                        font.pixelSize: Theme.microFontSize
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: Array.isArray(root.eventData.attendees)
+                                 && root.eventData.attendees.length > 0
+                        text: Theme.glyphGuests
+                        color: root.detailColor
+                        font.pixelSize: Theme.microFontSize
+                    }
                 }
                 Text {
                     textFormat: Text.PlainText
@@ -202,27 +231,39 @@ Control {
 
     MouseArea {
         id: moveArea
+        property bool rightPress: false
         anchors.fill: parent
         anchors.bottomMargin: 8
         cursorShape: root.editable ? Qt.OpenHandCursor : Qt.PointingHandCursor
-        acceptedButtons: Qt.LeftButton
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         preventStealing: root.editable
         onPressed: mouse => {
+            if (mouse.button === Qt.RightButton) {
+                rightPress = true
+                root.contextMenuRequested(root.eventData)
+                return
+            }
+            rightPress = false
             root.pressX = mouse.x
             root.pressY = mouse.y
             cursorShape = root.editable ? Qt.ClosedHandCursor : Qt.PointingHandCursor
         }
         onPositionChanged: mouse => {
-            if (pressed && root.editable) {
+            if (!rightPress && pressed && root.editable) {
                 root.moveDeltaX = mouse.x - root.pressX
                 root.moveDelta = mouse.y - root.pressY
             }
         }
         onReleased: {
             cursorShape = root.editable ? Qt.OpenHandCursor : Qt.PointingHandCursor
+            if (rightPress) {
+                rightPress = false
+                return
+            }
             root.commitMove(root.moveDeltaX, root.moveDelta)
         }
         onCanceled: {
+            rightPress = false
             root.moveDeltaX = 0
             root.moveDelta = 0
         }

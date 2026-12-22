@@ -21,6 +21,7 @@ Item {
     property var tasks: []
     property var taskLists: []
     signal eventActivated(var eventData)
+    signal eventContextMenuRequested(var eventData)
     signal taskActivated(var task)
     signal taskCompletionRequested(string taskId, bool completed)
     signal createRequested(date dateValue)
@@ -153,6 +154,7 @@ Item {
                     continuationText: root.continuationLabel(modelData,
                                                              daySection.dateValue)
                     onEditRequested: value => root.eventActivated(value)
+                    onContextMenuRequested: value => root.eventContextMenuRequested(value)
                 }
             }
 
