@@ -97,6 +97,7 @@ class ProviderTest final : public QObject {
   void calDavICalendarSerializationRoundTrip();
   void googleEventColorRoundTrip();
   void calDavEventColorRoundTrip();
+  void calDavMeetingUrlDetectionAndConferenceRoundTrip();
   void davDiscoveryAndCollectionParsing();
   void davResourceAndErrorParsing();
   void retryClassification();
@@ -1805,6 +1806,68 @@ void ProviderTest::retryBackoffAndRetryAfter() {
   QCOMPARE(decision.action, RetryAction::AttemptsExhausted);
   QCOMPARE(decision.delay.count(), qint64{0});
   QVERIFY(!decision.shouldScheduleRetry());
+}
+
+void ProviderTest::calDavMeetingUrlDetectionAndConferenceRoundTrip() {
+  // RFC 7986 CONFERENCE with FEATURE=VIDEO wins over URL/LOCATION/DESCRIPTION.
+  const QByteArray withConference = QByteArrayLiteral(
+      "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+      "BEGIN:VEVENT\r\nUID:conf-1@example.test\r\n"
+      "DTSTART:20260910T150000Z\r\nDTEND:20260910T160000Z\r\n"
+      "SUMMARY:Board Call\r\n"
+      "CONFERENCE;VALUE=URI;FEATURE=AUDIO:https://audio.example.test/room\r\n"
+      "CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.example.test/video-room\r\n"
+      "LOCATION:https://zoom.us/j/111111\r\n"
+      "END:VEVENT\r\nEND:VCALENDAR\r\n");
+  auto parsed = caldav::ICalendarCodec::parse(withConference);
+  QVERIFY2(parsed.ok(), qPrintable(parsed.error.message));
+  QCOMPARE(parsed.events.first().conferenceUrl,
+           QStringLiteral("https://meet.example.test/video-room"));
+
+  // Round-trip via patch preserves existing CONFERENCE properties without duplicating.
+  Event patched = parsed.events.first();
+  patched.summary = QStringLiteral("Board Call (Updated)");
+  const auto patchResult = caldav::ICalendarCodec::patch(patched, withConference);
+  QVERIFY2(patchResult.ok(), qPrintable(patchResult.error.message));
+  QCOMPARE(patchResult.payload.count("CONFERENCE"), 2);
+
+  // Fall back to URL -> LOCATION -> DESCRIPTION detection for known providers.
+  const QByteArray fromUrl = QByteArrayLiteral(
+      "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+      "UID:conf-url@example.test\r\n"
+      "DTSTART:20260910T150000Z\r\nDTEND:20260910T160000Z\r\n"
+      "SUMMARY:Design Review\r\n"
+      "URL:https://meet.jit.si/OmaDesignReview\r\n"
+      "DESCRIPTION:Alt https://teams.microsoft.com/l/meetup-join/xyz\r\n"
+      "END:VEVENT\r\nEND:VCALENDAR\r\n");
+  parsed = caldav::ICalendarCodec::parse(fromUrl);
+  QVERIFY2(parsed.ok(), qPrintable(parsed.error.message));
+  QCOMPARE(parsed.events.first().conferenceUrl,
+           QStringLiteral("https://meet.jit.si/OmaDesignReview"));
+
+  const QByteArray fromLocation = QByteArrayLiteral(
+      "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+      "UID:conf-loc@example.test\r\n"
+      "DTSTART:20260910T150000Z\r\nDTEND:20260910T160000Z\r\n"
+      "SUMMARY:Standup\r\n"
+      "LOCATION:https://teams.microsoft.com/l/meetup-join/abc)\r\n"
+      "END:VEVENT\r\nEND:VCALENDAR\r\n");
+  parsed = caldav::ICalendarCodec::parse(fromLocation);
+  QVERIFY2(parsed.ok(), qPrintable(parsed.error.message));
+  QCOMPARE(parsed.events.first().conferenceUrl,
+           QStringLiteral("https://teams.microsoft.com/l/meetup-join/abc"));
+
+  // Serializing an event with conferenceUrl emits CONFERENCE;VALUE=URI;FEATURE=VIDEO.
+  Event created = parsed.events.first();
+  created.conferenceUrl = QStringLiteral("https://meet.google.com/abc-defg-hij");
+  const auto serialized = caldav::ICalendarCodec::serialize(created);
+  QVERIFY2(serialized.ok(), qPrintable(serialized.error.message));
+  QVERIFY(serialized.payload.contains("CONFERENCE"));
+  QVERIFY(serialized.payload.contains("https://meet.google.com/abc-defg-hij"));
+  const auto reparsed = caldav::ICalendarCodec::parse(serialized.payload);
+  QVERIFY2(reparsed.ok(), qPrintable(reparsed.error.message));
+  QCOMPARE(reparsed.events.first().conferenceUrl,
+           QStringLiteral("https://meet.google.com/abc-defg-hij"));
 }
 
 QTEST_GUILESS_MAIN(ProviderTest)

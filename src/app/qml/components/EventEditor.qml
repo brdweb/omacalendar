@@ -96,6 +96,8 @@ Dialog {
                                           && ((activeCapabilities.conferenceProperties || {})
                                               .allowedConferenceSolutionTypes || [])
                                              .indexOf("hangoutsMeet") >= 0
+    property string customConferenceUrlTemplate: ""
+    property var eventTemplates: []
     readonly property string conferenceUrl: String(eventData.conferenceUrl || "")
     readonly property var attachments: {
         const value = App.eventAttachments || ({})
@@ -112,6 +114,7 @@ Dialog {
     signal duplicateRequested(var eventData)
     signal exportRequested(string eventId)
     signal joinRequested(string url)
+    signal saveTemplateRequested(var templateDraft)
 
     onFutureScopeSupportedChanged: {
         if (!futureScopeSupported && scopeBox.currentValue === "future")
@@ -257,6 +260,115 @@ Dialog {
             }
         }
         recurrenceEditor.load(draft.recurrenceRule || "")
+        if (typeof draft.reminderMinutes === "number" && draft.reminderMinutes >= 0) {
+            reminderModel.clear()
+            reminderModel.append({
+                "kind": "relative", "minutes": draft.reminderMinutes,
+                "method": "popup", "providerDefault": false,
+                "absoluteAt": "", "sourceIndex": -1, "edited": true
+            })
+        }
+        if (draft.calendarHint) {
+            const hint = String(draft.calendarHint).toLowerCase()
+            for (let i = 0; i < writableCalendars.length; ++i) {
+                if (String(writableCalendars[i].name || "").toLowerCase() === hint) {
+                    calendarBox.currentIndex = i
+                    break
+                }
+            }
+        }
+    }
+
+    function applyTemplate(tpl) {
+        if (!tpl)
+            return
+        if (tpl.title)
+            titleField.text = String(tpl.title)
+        if (tpl.location !== undefined)
+            locationField.text = String(tpl.location || "")
+        if (tpl.description !== undefined)
+            notesField.text = String(tpl.description || "")
+        if (tpl.url !== undefined)
+            urlField.text = String(tpl.url || "")
+        if (tpl.calendarId)
+            calendarBox.currentIndex = calendarIndex(String(tpl.calendarId))
+        if (tpl.color !== undefined)
+            eventColor = String(tpl.color || "")
+        if (tpl.recurrenceRule !== undefined)
+            recurrenceEditor.load(String(tpl.recurrenceRule || ""))
+        if (tpl.durationMinutes && !allDay.checked) {
+            const start = dateTime(startDateField.text, startTimeField.text)
+            if (!isNaN(start.getTime())) {
+                const end = new Date(start.getTime() + Number(tpl.durationMinutes) * 60000)
+                endDateField.text = Qt.formatDate(end, "yyyy-MM-dd")
+                endTimeField.text = Qt.formatTime(end, "HH:mm")
+            }
+        }
+        if (Array.isArray(tpl.reminders)) {
+            reminderModel.clear()
+            for (let i = 0; i < tpl.reminders.length; ++i) {
+                const r = tpl.reminders[i]
+                reminderModel.append({
+                    "kind": reminderKind(r),
+                    "minutes": reminderMinutes(r),
+                    "method": String((r && r.method) || "popup"),
+                    "providerDefault": false,
+                    "absoluteAt": (r && typeof r.at === "string") ? r.at : "",
+                    "sourceIndex": -1,
+                    "edited": true
+                })
+            }
+        }
+    }
+
+    function currentTemplateDraft() {
+        const start = dateTime(startDateField.text, startTimeField.text)
+        const end = dateTime(endDateField.text, endTimeField.text)
+        const duration = !isNaN(start.getTime()) && !isNaN(end.getTime()) && end > start
+                ? Math.round((end - start) / 60000) : defaultDurationMinutes
+        return {
+            "name": titleField.text.trim(),
+            "title": titleField.text.trim(),
+            "location": locationField.text.trim(),
+            "description": notesField.text,
+            "url": urlField.text.trim(),
+            "calendarId": selectedCalendarId(),
+            "color": eventColor,
+            "durationMinutes": duration,
+            "recurrenceRule": recurrenceEditor.rule(),
+            "reminders": reminderValues()
+        }
+    }
+
+    function formatRelativeReminder(minutes) {
+        if (minutes === 0)
+            return qsTr("At start time")
+        if (minutes % 10080 === 0)
+            return qsTr("%n week(s) before", "", minutes / 10080)
+        if (minutes % 1440 === 0)
+            return qsTr("%n day(s) before", "", minutes / 1440)
+        if (minutes % 60 === 0)
+            return qsTr("%n hour(s) before", "", minutes / 60)
+        return qsTr("%n minute(s) before", "", minutes)
+    }
+
+    function absoluteDatePart(iso) {
+        const d = new Date(iso)
+        return isNaN(d.getTime()) ? "" : Qt.formatDate(d, "yyyy-MM-dd")
+    }
+
+    function absoluteTimePart(iso) {
+        const d = new Date(iso)
+        return isNaN(d.getTime()) ? "" : Qt.formatTime(d, "HH:mm")
+    }
+
+    function combineAbsoluteIso(dateText, timeText) {
+        const zone = selectedTimeZone()
+        const utc = App.wallTimeToUtc(dateText, timeText, zone)
+        if (utc)
+            return utc
+        const parsed = new Date(dateText + "T" + timeText + ":00")
+        return isNaN(parsed.getTime()) ? "" : parsed.toISOString()
     }
 
     // Asks the daemon who is busy over the week starting on the event's day.
@@ -705,6 +817,19 @@ Dialog {
                 : systemTimeZone()
     }
 
+    function insertVideoCallLink() {
+        const template = customConferenceUrlTemplate.trim()
+                || "https://meet.jit.si/OmaCalendar-{id}"
+        const alphabet = "abcdefghijkmnpqrstuvwxyz23456789"
+        let room = ""
+        for (let i = 0; i < 12; ++i)
+            room += alphabet.charAt(Math.floor(Math.random() * alphabet.length))
+        const link = template.indexOf("{id}") >= 0
+                ? template.replace(/\{id\}/g, room) : template
+        if (link.indexOf("https://") === 0 || link.indexOf("http://") === 0)
+            urlField.text = link
+    }
+
     background: Rectangle {
         radius: Theme.radiusLG
         color: Theme.surface
@@ -813,6 +938,28 @@ Dialog {
                 }
 
                 SectionLabel { text: qsTr("EVENT") }
+                AppComboBox {
+                    id: templatePicker
+                    objectName: "eventTemplatePicker"
+                    visible: !editor.editing && !editor.readOnly
+                             && Array.isArray(editor.eventTemplates)
+                             && editor.eventTemplates.length > 0
+                    Layout.fillWidth: true
+                    model: [{"name": qsTr("Apply template…"), "value": -1}].concat(
+                        (editor.eventTemplates || []).map(function(t, idx) {
+                            return {"name": String(t.name || t.title || qsTr("Template")),
+                                    "value": idx}
+                        }))
+                    textRole: "name"
+                    valueRole: "value"
+                    Accessible.name: qsTr("Event template")
+                    onActivated: index => {
+                        if (index > 0) {
+                            editor.applyTemplate(editor.eventTemplates[index - 1])
+                            currentIndex = 0
+                        }
+                    }
+                }
                 AppTextField {
                     id: titleField
                     objectName: "eventTitle"
@@ -1007,6 +1154,17 @@ Dialog {
                     text: qsTr("Add Google Meet video conferencing")
                     Accessible.name: text
                 }
+                AppButton {
+                    objectName: "addJitsiLinkButton"
+                    visible: !editor.meetSupported && !editor.readOnly
+                             && editor.conferenceUrl.length === 0
+                             && urlField.text.trim().length === 0
+                    text: editor.customConferenceUrlTemplate.trim().length > 0
+                          ? qsTr("Add video call link") : qsTr("Add Jitsi Meet link")
+                    compact: true
+                    quiet: true
+                    onClicked: editor.insertVideoCallLink()
+                }
                 TextArea {
                     id: notesField
                     objectName: "eventNotes"
@@ -1090,6 +1248,7 @@ Dialog {
                 RecurrenceEditor {
                     id: recurrenceEditor
                     Layout.fillWidth: true
+                    firstDayOfWeek: editor.firstDayOfWeek
                     startDate: {
                         const parsed = new Date(startDateField.text + "T00:00:00")
                         return isNaN(parsed.getTime()) ? new Date() : parsed
@@ -1233,10 +1392,29 @@ Dialog {
                             "edited": true
                         })
                     }
+                    AppButton {
+                        objectName: "addAbsoluteReminderButton"
+                        iconText: "+"
+                        text: qsTr("At time")
+                        compact: true
+                        quiet: true
+                        enabled: !editor.readOnly && editor.reminderEditingSupported
+                        onClicked: {
+                            const base = editor.combineAbsoluteIso(
+                                startDateField.text, startTimeField.text || "09:00")
+                            const fallback = base || new Date().toISOString()
+                            reminderModel.append({
+                                "kind": "absolute", "minutes": 0,
+                                "method": "popup", "providerDefault": false,
+                                "absoluteAt": fallback, "sourceIndex": -1,
+                                "edited": true
+                            })
+                        }
+                    }
                 }
                 Repeater {
                     model: ListModel { id: reminderModel }
-                    delegate: RowLayout {
+                    delegate: ColumnLayout {
                         id: reminderRow
                         required property int index
                         required property int minutes
@@ -1246,77 +1424,179 @@ Dialog {
                         required property string absoluteAt
                         required property int sourceIndex
                         required property bool edited
+                        property bool customOpen: false
+                        readonly property var presetMinutes:
+                            [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080, -1]
                         Layout.fillWidth: true
-                        ColumnLayout {
+                        spacing: Theme.spacingXS
+                        RowLayout {
                             Layout.fillWidth: true
-                            spacing: 2
-                            Text {
-                                textFormat: Text.PlainText
-                                objectName: "reminderLabel-" + reminderRow.index
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: reminderRow.kind === "absolute"
-                                      ? editor.absoluteReminderText(
-                                            reminderRow.method,
-                                            reminderRow.absoluteAt)
-                                      : reminderRow.kind === "unsupported"
-                                        ? qsTr("Provider reminder")
-                                        : reminderRow.minutes === 0
-                                          ? qsTr("At start time")
-                                          : reminderRow.minutes < 60
-                                            ? qsTr("%n minute(s) before", "", reminderRow.minutes)
-                                            : qsTr("%n hour(s) before", "",
-                                                   reminderRow.minutes / 60)
-                                color: Theme.text
-                                font.pixelSize: Theme.smallFontSize
-                                wrapMode: Text.Wrap
-                                Accessible.name: text
+                                spacing: 2
+                                Text {
+                                    textFormat: Text.PlainText
+                                    objectName: "reminderLabel-" + reminderRow.index
+                                    Layout.fillWidth: true
+                                    text: reminderRow.kind === "absolute"
+                                          ? editor.absoluteReminderText(
+                                                reminderRow.method,
+                                                reminderRow.absoluteAt)
+                                          : reminderRow.kind === "unsupported"
+                                            ? qsTr("Provider reminder")
+                                            : editor.formatRelativeReminder(reminderRow.minutes)
+                                    color: Theme.text
+                                    font.pixelSize: Theme.smallFontSize
+                                    wrapMode: Text.Wrap
+                                    Accessible.name: text
+                                }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: reminderRow.kind === "unsupported"
+                                    Layout.fillWidth: true
+                                    text: qsTr("This provider reminder format is read-only and will be preserved. Remove it to discard it.")
+                                    color: Theme.mutedText
+                                    font.pixelSize: Theme.smallFontSize
+                                    wrapMode: Text.Wrap
+                                }
                             }
-                            Text {
-                                textFormat: Text.PlainText
-                                visible: reminderRow.kind !== "relative"
-                                Layout.fillWidth: true
-                                text: reminderRow.kind === "absolute"
-                                      ? qsTr("This absolute reminder is read-only and will be preserved. Remove it to discard it.")
-                                      : qsTr("This provider reminder format is read-only and will be preserved. Remove it to discard it.")
-                                color: Theme.mutedText
-                                font.pixelSize: Theme.smallFontSize
-                                wrapMode: Text.Wrap
+                            AppComboBox {
+                                id: relPresetBox
+                                objectName: "relativeReminderEditor-" + reminderRow.index
+                                visible: reminderRow.kind === "relative"
+                                model: reminderRow.presetMinutes
+                                currentIndex: {
+                                    const found = reminderRow.presetMinutes.indexOf(reminderRow.minutes)
+                                    return reminderRow.customOpen || found < 0
+                                            ? reminderRow.presetMinutes.length - 1
+                                            : found
+                                }
+                                enabled: !editor.readOnly && editor.reminderEditingSupported
+                                delegate: ItemDelegate {
+                                    required property var modelData
+                                    width: ListView.view.width
+                                    text: modelData === -1 ? qsTr("Custom…")
+                                          : modelData === 0 ? qsTr("At start time")
+                                          : modelData < 60 ? qsTr("%n minute(s)", "", modelData)
+                                          : modelData < 1440 ? qsTr("%n hour(s)", "", modelData / 60)
+                                          : modelData < 10080 ? qsTr("%n day(s)", "", modelData / 1440)
+                                          : qsTr("%n week(s)", "", modelData / 10080)
+                                }
+                                onActivated: index => {
+                                    const choice = model[index]
+                                    if (choice === -1) {
+                                        reminderRow.customOpen = true
+                                        return
+                                    }
+                                    reminderRow.customOpen = false
+                                    reminderModel.setProperty(reminderRow.index,
+                                                              "minutes", choice)
+                                    reminderModel.setProperty(reminderRow.index,
+                                                              "providerDefault", false)
+                                    reminderModel.setProperty(reminderRow.index,
+                                                              "edited", true)
+                                }
+                                Accessible.name: qsTr("Reminder time")
+                            }
+                            AppButton {
+                                objectName: "removeReminder-" + reminderRow.index
+                                iconText: "×"
+                                compact: true
+                                quiet: true
+                                destructive: true
+                                enabled: !editor.readOnly && editor.reminderEditingSupported
+                                toolTipText: qsTr("Remove reminder")
+                                onClicked: reminderModel.remove(reminderRow.index)
                             }
                         }
-                        AppComboBox {
-                            objectName: "relativeReminderEditor-" + reminderRow.index
+                        RowLayout {
+                            id: customRow
                             visible: reminderRow.kind === "relative"
-                            model: [0, 5, 10, 15, 30, 60, 120, 1440]
-                            currentIndex: Math.max(0, model.indexOf(reminderRow.minutes))
-                            enabled: !editor.readOnly && editor.reminderEditingSupported
-                            delegate: ItemDelegate {
-                                required property var modelData
-                                width: ListView.view.width
-                                text: modelData === 0 ? qsTr("At start time")
-                                                     : modelData < 60 ? qsTr("%n minute(s)", "", modelData)
-                                                                      : modelData < 1440
-                                                                        ? qsTr("%n hour(s)", "", modelData / 60)
-                                                                        : qsTr("1 day")
+                                     && (reminderRow.customOpen
+                                         || reminderRow.presetMinutes.indexOf(reminderRow.minutes) < 0)
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingXS
+                            function applyCustom() {
+                                const unitScale = [1, 60, 1440, 10080][customUnitBox.currentIndex] || 1
+                                const clamped = Math.max(0, Math.min(527040, customValueBox.value * unitScale))
+                                reminderModel.setProperty(reminderRow.index, "minutes", clamped)
+                                reminderModel.setProperty(reminderRow.index, "providerDefault", false)
+                                reminderModel.setProperty(reminderRow.index, "edited", true)
                             }
-                            onActivated: index => {
-                                reminderModel.setProperty(reminderRow.index,
-                                                          "minutes", model[index])
-                                reminderModel.setProperty(reminderRow.index,
-                                                          "providerDefault", false)
-                                reminderModel.setProperty(reminderRow.index,
-                                                          "edited", true)
+                            AppSpinBox {
+                                id: customValueBox
+                                objectName: "customReminderValue-" + reminderRow.index
+                                from: 0
+                                to: 527040
+                                value: reminderRow.minutes % 10080 === 0 && reminderRow.minutes > 0
+                                       ? reminderRow.minutes / 10080
+                                       : reminderRow.minutes % 1440 === 0 && reminderRow.minutes > 0
+                                         ? reminderRow.minutes / 1440
+                                         : reminderRow.minutes % 60 === 0 && reminderRow.minutes > 0
+                                           ? reminderRow.minutes / 60
+                                           : reminderRow.minutes
+                                enabled: !editor.readOnly && editor.reminderEditingSupported
+                                onValueModified: customRow.applyCustom()
                             }
-                            Accessible.name: qsTr("Reminder time")
+                            AppComboBox {
+                                id: customUnitBox
+                                objectName: "customReminderUnit-" + reminderRow.index
+                                model: [qsTr("minutes"), qsTr("hours"), qsTr("days"), qsTr("weeks")]
+                                currentIndex: reminderRow.minutes % 10080 === 0 && reminderRow.minutes > 0 ? 3
+                                              : reminderRow.minutes % 1440 === 0 && reminderRow.minutes > 0 ? 2
+                                              : reminderRow.minutes % 60 === 0 && reminderRow.minutes > 0 ? 1
+                                              : 0
+                                enabled: !editor.readOnly && editor.reminderEditingSupported
+                                onActivated: customRow.applyCustom()
+                            }
+                            Item { Layout.fillWidth: true }
                         }
-                        AppButton {
-                            objectName: "removeReminder-" + reminderRow.index
-                            iconText: "×"
-                            compact: true
-                            quiet: true
-                            destructive: true
-                            enabled: !editor.readOnly && editor.reminderEditingSupported
-                            toolTipText: qsTr("Remove reminder")
-                            onClicked: reminderModel.remove(reminderRow.index)
+                        RowLayout {
+                            visible: reminderRow.kind === "absolute"
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingXS
+                            AppDateField {
+                                id: absDateField
+                                objectName: "absoluteReminderDate-" + reminderRow.index
+                                Layout.fillWidth: true
+                                firstDayOfWeek: editor.firstDayOfWeek
+                                text: editor.absoluteDatePart(reminderRow.absoluteAt)
+                                enabled: !editor.readOnly && editor.reminderEditingSupported
+                                accessibleName: qsTr("Reminder date")
+                                onPicked: {
+                                    const iso = editor.combineAbsoluteIso(
+                                        absDateField.text, absTimeField.text || "09:00")
+                                    if (iso) {
+                                        reminderModel.setProperty(reminderRow.index, "absoluteAt", iso)
+                                        reminderModel.setProperty(reminderRow.index, "edited", true)
+                                    }
+                                }
+                                onEditingFinished: {
+                                    const iso = editor.combineAbsoluteIso(
+                                        absDateField.text, absTimeField.text || "09:00")
+                                    if (iso && iso !== reminderRow.absoluteAt) {
+                                        reminderModel.setProperty(reminderRow.index, "absoluteAt", iso)
+                                        reminderModel.setProperty(reminderRow.index, "edited", true)
+                                    }
+                                }
+                            }
+                            AppTimeField {
+                                id: absTimeField
+                                objectName: "absoluteReminderTime-" + reminderRow.index
+                                Layout.preferredWidth: 120
+                                timeFormat: editor.timeFormat
+                                text: editor.absoluteTimePart(reminderRow.absoluteAt)
+                                enabled: !editor.readOnly && editor.reminderEditingSupported
+                                accessibleName: qsTr("Reminder time")
+                                onEditingFinished: {
+                                    const iso = editor.combineAbsoluteIso(
+                                        absDateField.text, absTimeField.text)
+                                    if (iso && iso !== reminderRow.absoluteAt) {
+                                        reminderModel.setProperty(reminderRow.index, "absoluteAt", iso)
+                                        reminderModel.setProperty(reminderRow.index, "edited", true)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1399,6 +1679,13 @@ Dialog {
                 text: qsTr("Export .ics")
                 quiet: true
                 onClicked: editor.exportRequested(String(editor.eventData.id))
+            }
+            AppButton {
+                objectName: "saveEventTemplateButton"
+                visible: !editor.readOnly && titleField.text.trim().length > 0
+                text: qsTr("Save as template")
+                quiet: true
+                onClicked: editor.saveTemplateRequested(editor.currentTemplateDraft())
             }
             Item { Layout.fillWidth: true }
             AppButton {

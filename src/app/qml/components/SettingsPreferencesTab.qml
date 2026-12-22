@@ -230,6 +230,178 @@ ScrollView {
                                                                  value)
                     }
                 }
+                AppTextField {
+                    objectName: "customConferenceUrlTemplate"
+                    Layout.fillWidth: true
+                    text: String(tab.drawer.preferences.customConferenceUrlTemplate || "")
+                    placeholderText: "https://meet.jit.si/OmaCalendar-{id}"
+                    label: qsTr("Video call link template")
+                    inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: qsTr("Used by Add video call link on CalDAV and local calendars. {id} becomes a random room name.")
+                    onEditingFinished: tab.drawer.preferenceChanged(
+                        "customConferenceUrlTemplate", text.trim())
+                }
+                AppCheckBox {
+                    objectName: "showTasksInCalendar"
+                    text: qsTr("Show due tasks in calendar views")
+                    checked: !(tab.drawer.preferences.showTasksInCalendar === false
+                               || tab.drawer.preferences.showTasksInCalendar === "false")
+                    onToggled: tab.drawer.preferenceChanged("showTasksInCalendar", checked)
+                }
+                AppComboBox {
+                    objectName: "timelineDensity"
+                    Layout.fillWidth: true
+                    model: [
+                        {"text": qsTr("Timeline density: Compact"), "value": 48},
+                        {"text": qsTr("Timeline density: Comfortable"), "value": 60},
+                        {"text": qsTr("Timeline density: Spacious"), "value": 80}
+                    ]
+                    textRole: "text"
+                    valueRole: "value"
+                    currentIndex: {
+                        const zoom = Number(tab.drawer.preferences.timelineZoom || 60)
+                        if (zoom <= 52)
+                            return 0
+                        if (zoom >= 72)
+                            return 2
+                        return 1
+                    }
+                    Accessible.name: qsTr("Timeline density")
+                    onActivated: tab.drawer.preferenceChanged("timelineZoom", currentValue)
+                }
+            }
+        }
+
+        SectionLabel { text: qsTr("QUIET HOURS & TASK REMINDERS") }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: quietPrefs.implicitHeight + 24
+            radius: Theme.radiusLG
+            color: Theme.background
+            border.color: Theme.border
+            ColumnLayout {
+                id: quietPrefs
+                anchors.fill: parent
+                anchors.margins: Theme.spacingMD
+                spacing: Theme.spacingSM
+                AppCheckBox {
+                    objectName: "quietHoursEnabled"
+                    text: qsTr("Quiet hours (pause desktop notifications)")
+                    checked: tab.drawer.preferences.quietHoursEnabled === true
+                             || tab.drawer.preferences.quietHoursEnabled === "true"
+                    onToggled: tab.drawer.preferenceChanged("quietHoursEnabled", checked)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: tab.drawer.preferences.quietHoursEnabled === true
+                             || tab.drawer.preferences.quietHoursEnabled === "true"
+                    Text {
+                        textFormat: Text.PlainText
+                        text: qsTr("From")
+                        color: Theme.mutedText
+                        font.pixelSize: Theme.smallFontSize
+                    }
+                    AppSpinBox {
+                        objectName: "quietHoursStart"
+                        from: 0
+                        to: 23
+                        value: tab.drawer.preferences.quietHoursStart !== undefined
+                               ? Number(tab.drawer.preferences.quietHoursStart) : 22
+                        Accessible.name: qsTr("Quiet hours start hour")
+                        onValueModified: tab.drawer.preferenceChanged("quietHoursStart", value)
+                    }
+                    Text { textFormat: Text.PlainText; text: qsTr("to"); color: Theme.mutedText }
+                    AppSpinBox {
+                        objectName: "quietHoursEnd"
+                        from: 0
+                        to: 23
+                        value: tab.drawer.preferences.quietHoursEnd !== undefined
+                               ? Number(tab.drawer.preferences.quietHoursEnd) : 7
+                        Accessible.name: qsTr("Quiet hours end hour")
+                        onValueModified: tab.drawer.preferenceChanged("quietHoursEnd", value)
+                    }
+                }
+                AppCheckBox {
+                    objectName: "taskRemindersEnabled"
+                    text: qsTr("Notify when tasks are due")
+                    checked: !(tab.drawer.preferences.taskRemindersEnabled === false
+                               || tab.drawer.preferences.taskRemindersEnabled === "false")
+                    onToggled: tab.drawer.preferenceChanged("taskRemindersEnabled", checked)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: !(tab.drawer.preferences.taskRemindersEnabled === false
+                               || tab.drawer.preferences.taskRemindersEnabled === "false")
+                    Text {
+                        textFormat: Text.PlainText
+                        text: qsTr("Undated-time tasks remind at hour")
+                        color: Theme.mutedText
+                        font.pixelSize: Theme.smallFontSize
+                    }
+                    AppSpinBox {
+                        objectName: "taskReminderHour"
+                        from: 0
+                        to: 23
+                        value: tab.drawer.preferences.taskReminderHour !== undefined
+                               ? Number(tab.drawer.preferences.taskReminderHour) : 9
+                        Accessible.name: qsTr("Daily task reminder hour")
+                        onValueModified: tab.drawer.preferenceChanged("taskReminderHour", value)
+                    }
+                }
+            }
+        }
+
+        SectionLabel {
+            visible: Array.isArray(tab.drawer.preferences.eventTemplates)
+                     && tab.drawer.preferences.eventTemplates.length > 0
+            text: qsTr("EVENT TEMPLATES")
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: Array.isArray(tab.drawer.preferences.eventTemplates)
+                     && tab.drawer.preferences.eventTemplates.length > 0
+            spacing: Theme.spacingXS
+            Repeater {
+                model: Array.isArray(tab.drawer.preferences.eventTemplates)
+                       ? tab.drawer.preferences.eventTemplates : []
+                delegate: Rectangle {
+                    id: tplCard
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    implicitHeight: tplRow.implicitHeight + 16
+                    radius: Theme.radiusMD
+                    color: Theme.background
+                    border.color: Theme.border
+                    RowLayout {
+                        id: tplRow
+                        anchors.fill: parent
+                        anchors.margins: Theme.spacingSM
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: String(tplCard.modelData.name || tplCard.modelData.title
+                                         || qsTr("Template"))
+                            color: Theme.text
+                            font.pixelSize: Theme.smallFontSize
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
+                        AppButton {
+                            text: qsTr("Delete")
+                            compact: true
+                            quiet: true
+                            destructive: true
+                            onClicked: {
+                                const list = (tab.drawer.preferences.eventTemplates || []).slice()
+                                list.splice(tplCard.index, 1)
+                                tab.drawer.preferenceChanged("eventTemplates", list)
+                            }
+                        }
+                    }
+                }
             }
         }
 

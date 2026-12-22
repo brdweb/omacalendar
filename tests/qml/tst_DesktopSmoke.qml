@@ -37,6 +37,11 @@ Item {
     Component { id: pdfExportFactory; Components.PdfExportDialog {} }
     Component { id: tasksPanelFactory; Components.TasksPanel {} }
     Component { id: taskEditorFactory; Components.TaskEditor {} }
+    Component { id: eventPopoverFactory; Components.EventPopover {} }
+    Component { id: eventContextMenuFactory; Components.EventContextMenu {} }
+    Component { id: goToDateFactory; Components.GoToDateDialog {} }
+    Component { id: commandPaletteFactory; Components.CommandPaletteDialog {} }
+    Component { id: eventTemplateFactory; Components.EventTemplateDialog {} }
     Component { id: shortcutsFactory; Components.AppShortcuts {} }
     Component { id: textFieldFactory; Components.AppTextField {} }
     Component { id: colorPickerFactory; Components.AppColorPicker {} }
@@ -3304,6 +3309,141 @@ Item {
             verify(scene.Window.window !== null)
             verify(scene.Screen.devicePixelRatio >= 1.0)
             verify(isFinite(scene.Screen.devicePixelRatio))
+        }
+
+        function test_phase3_tasks_reminders_and_date_pickers() {
+            const content = scene.Window.window.contentItem
+            // TaskEditor supports due time, priority, repeat, parent, and list move when changed.
+            const taskEd = createTemporaryObject(taskEditorFactory, scene, {
+                "taskLists": [{"id": "l1", "name": "Personal"},
+                              {"id": "l2", "name": "Work"}],
+                "allTasks": [{"id": "parent-1", "listId": "l1", "title": "Parent"}]
+            })
+            const taskSaved = createTemporaryObject(signalSpyFactory, testCase, {
+                "target": taskEd, "signalName": "saveRequested"})
+            taskEd.openExisting({"id": "t-1", "listId": "l1", "title": "Ship v2.2",
+                                 "dueDate": "2026-10-15", "priority": 1,
+                                 "recurrenceRule": "FREQ=WEEKLY", "parentId": "parent-1",
+                                 "localRevision": 4})
+            tryCompare(taskEd, "opened", true)
+            findChild(content, "taskListBox").currentIndex = 1
+            taskEd.submit()
+            compare(taskSaved.count, 1)
+            compare(taskSaved.signalArguments[0][0].listId, "l2")
+            compare(taskSaved.signalArguments[0][0].priority, 1)
+            compare(taskSaved.signalArguments[0][0].recurrenceRule, "FREQ=WEEKLY")
+
+            // ActivityPanel has a Reminders tab and shows snoozed/task reminders.
+            const panel = createTemporaryObject(activityFactory, scene, {
+                "reminders": [{"id": 7, "kind": "task", "state": "snoozed",
+                               "snoozedUntil": "2026-10-15T12:00:00Z",
+                               "task": {"id": "t-1", "title": "Check inbox"}}],
+                "tasks": [{"id": "t-1", "title": "Check inbox", "dueDate": "2026-10-15"}]
+            })
+            verify(findChild(panel, "remindersTab") !== null)
+            panel.mode = "reminders"
+            compare(panel.mode, "reminders")
+
+            // EventEditor supports custom reminder units and adding an absolute reminder.
+            const eventEd = createTemporaryObject(editorFactory, scene)
+            editorSaveSpy.target = eventEd
+            editorSaveSpy.clear()
+            eventEd.openNew(scene.referenceDate, 540, 60)
+            tryCompare(eventEd, "opened", true)
+            findChild(content, "eventTitle").text = "Custom alert event"
+            const addAbs = findChild(content, "addAbsoluteReminderButton")
+            verify(addAbs !== null)
+            addAbs.clicked()
+            wait(0)
+            verify(findChild(content, "absoluteReminderDate-0") !== null
+                   || findChild(content, "absoluteReminderDate-1") !== null)
+            eventEd.submit()
+            compare(editorSaveSpy.count, 1)
+            const remList = editorSaveSpy.signalArguments[0][0].reminders
+            verify(remList.some(function(r) { return typeof r.at === "string" && r.at.length > 0 }))
+            editorSaveSpy.target = null
+
+            // PdfExportDialog uses AppDateField.
+            const pdfDlg = createTemporaryObject(pdfExportFactory, scene)
+            pdfDlg.openFor({"first": new Date(2026, 8, 1), "last": new Date(2026, 8, 30)}, "month")
+            tryCompare(pdfDlg, "opened", true)
+            verify(findChild(content, "pdfFirstDatePickerButton") !== null)
+            pdfDlg.close()
+        }
+
+        function test_phase4_popover_palette_gotodate_and_quickadd() {
+            const content = scene.Window.window.contentItem
+            // EventPopover opens with inline Join/Edit actions.
+            const popover = createTemporaryObject(eventPopoverFactory, scene, {
+                "eventData": {"id": "ev-1", "summary": "Standup",
+                              "conferenceUrl": "https://meet.jit.si/demo",
+                              "startUtc": "2026-08-17T13:00:00.000Z",
+                              "endUtc": "2026-08-17T13:30:00.000Z",
+                              "attendees": [{"email": "a@example.test"}]}
+            })
+            popover.openFor(popover.eventData)
+            tryCompare(popover, "opened", true)
+            verify(findChild(content, "popoverJoinButton").visible)
+            verify(findChild(content, "popoverEditButton").visible)
+            popover.close()
+
+            // EventContextMenu instantiates color and move submenus cleanly.
+            const menu = createTemporaryObject(eventContextMenuFactory, scene, {
+                "writableCalendars": [{"id": "c1", "name": "Personal"},
+                                      {"id": "c2", "name": "Work"}]
+            })
+            verify(menu !== null)
+
+            // GoToDateDialog jumps on ISO input.
+            const goTo = createTemporaryObject(goToDateFactory, scene)
+            const chosenSpy = createTemporaryObject(signalSpyFactory, testCase, {
+                "target": goTo, "signalName": "dateChosen"})
+            goTo.openEmpty()
+            tryCompare(goTo, "opened", true)
+            findChild(content, "goToDateField").text = "2027-03-15"
+            goTo.submit()
+            compare(chosenSpy.count, 1)
+
+            // CommandPaletteDialog filters and triggers commands.
+            let ran = false
+            const palette = createTemporaryObject(commandPaletteFactory, scene, {
+                "commands": [{"group": "Views", "title": "Agenda view", "subtitle": "Alt+1",
+                              "action": function() { ran = true }}]
+            })
+            const cmdSpy = createTemporaryObject(signalSpyFactory, testCase, {
+                "target": palette, "signalName": "commandTriggered"})
+            palette.openEmpty()
+            tryCompare(palette, "opened", true)
+            palette.runCurrent()
+            compare(cmdSpy.count, 1)
+            cmdSpy.signalArguments[0][0].action()
+            verify(ran)
+
+            // EventTemplateDialog saves template name.
+            const tplDlg = createTemporaryObject(eventTemplateFactory, scene)
+            const tplSpy = createTemporaryObject(signalSpyFactory, testCase, {
+                "target": tplDlg, "signalName": "templateSaved"})
+            tplDlg.openFor({"title": "1:1"})
+            tryCompare(tplDlg, "opened", true)
+            findChild(content, "templateNameField").text = "Weekly 1:1"
+            tplDlg.submit()
+            compare(tplSpy.count, 1)
+            compare(tplSpy.signalArguments[0][0].name, "Weekly 1:1")
+
+            // DayView shows checkable due tasks when enabled.
+            const day = createTemporaryObject(dayFactory, scene, {
+                "width": 900, "height": 600, "currentDate": scene.referenceDate,
+                "events": [],
+                "taskLists": [{"id": "local-tasks", "name": "Tasks", "enabled": true}],
+                "tasks": [{"id": "dt-1", "listId": "local-tasks", "title": "Due task",
+                           "dueDate": "2026-08-17", "completed": false}],
+                "showTasksInCalendar": true
+            })
+            wait(0)
+            verify(findChild(day, "dayTask-dt-1") !== null)
+            day.showTasksInCalendar = false
+            wait(0)
+            verify(findChild(day, "dayTask-dt-1") === null)
         }
     }
 }

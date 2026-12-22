@@ -7,6 +7,7 @@ import QtQuick.Layouts
 import OmaCalendar
 import "../components"
 import "../EventIndex.js" as EventIndex
+import "../TaskGroups.js" as TaskGroups
 
 Item {
     id: root
@@ -30,7 +31,15 @@ Item {
     // From App.secondaryTimeLabels: a second zone's time beside each hour.
     property var secondaryTime: ({})
     property bool headerDragActive: false
+    property var tasks: []
+    property var taskLists: []
+    property bool showTasksInCalendar: true
     signal eventActivated(var eventData)
+    signal eventContextMenuRequested(var eventData)
+    signal taskActivated(var taskData)
+    signal taskCompletionRequested(string taskId, bool completed)
+    signal taskDroppedOnTime(var taskData, date dateValue, int startMinute)
+    signal zoomRequested(int delta)
     signal createRequested(date dateValue, int startMinute, int durationMinutes)
     signal eventTimeChanged(var eventData, date dateValue,
                             int startMinute, int durationMinutes)
@@ -40,6 +49,10 @@ Item {
     readonly property var spanningEvents: filterSpanningEvents()
     readonly property var headerEvents: allDayEvents.concat(spanningEvents)
     readonly property var timedEvents: filterEvents(false)
+    readonly property var dayDueTasks: showTasksInCalendar
+                                       ? TaskGroups.dueOn(tasks, taskLists,
+                                                          TaskGroups.dayKey(currentDate))
+                                       : []
 
     ColumnLayout {
         anchors.fill: parent
@@ -47,7 +60,7 @@ Item {
 
         Rectangle {
             id: headerLane
-            visible: root.headerEvents.length > 0
+            visible: root.headerEvents.length > 0 || root.dayDueTasks.length > 0
             Layout.fillWidth: true
             implicitHeight: allDayColumn.implicitHeight + 14
             color: Theme.darkBackground
@@ -88,8 +101,47 @@ Item {
                             timeText: modelData.allDay ? "" : qsTr("multi-day")
                             compact: true
                             onActivated: value => root.eventActivated(value)
+                            onContextMenuRequested: value => root.eventContextMenuRequested(value)
                             onDragStarted: root.headerDragActive = true
                             onDragFinished: root.headerDragActive = false
+                        }
+                    }
+                    Repeater {
+                        model: root.dayDueTasks
+                        delegate: RowLayout {
+                            id: dayTaskRow
+                            required property var modelData
+                            objectName: "dayTask-" + String(modelData.id || "")
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingXS
+                            AppCheckBox {
+                                checked: false
+                                enabled: !TaskGroups.isReadOnly(root.taskLists,
+                                                                dayTaskRow.modelData.listId)
+                                Accessible.name: qsTr("Mark %1 done").arg(
+                                    String(dayTaskRow.modelData.title || ""))
+                                onToggled: root.taskCompletionRequested(
+                                    String(dayTaskRow.modelData.id || ""), checked)
+                            }
+                            ItemDelegate {
+                                Layout.fillWidth: true
+                                implicitHeight: 22
+                                padding: 0
+                                onClicked: root.taskActivated(dayTaskRow.modelData)
+                                background: Rectangle {
+                                    radius: Theme.radiusSM
+                                    color: parent.hovered ? Theme.alpha(Theme.accent, 0.12)
+                                                          : "transparent"
+                                }
+                                contentItem: Text {
+                                    textFormat: Text.PlainText
+                                    text: String(dayTaskRow.modelData.title || "")
+                                    color: Theme.text
+                                    font.pixelSize: Theme.microFontSize
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
+                                }
+                            }
                         }
                     }
                 }
@@ -199,6 +251,18 @@ Item {
             Component.onCompleted: contentY = root.initialScrollY()
             onContentYChanged: root.scrollPositionChanged(contentY)
 
+            WheelHandler {
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onWheel: event => {
+                    if (event.modifiers & Qt.ControlModifier) {
+                        root.zoomRequested(event.angleDelta.y > 0 ? 8 : -8)
+                        event.accepted = true
+                        return
+                    }
+                    event.accepted = false
+                }
+            }
+
             Item {
                 id: timeline
                 width: timelineFlick.width
@@ -278,6 +342,52 @@ Item {
                                                                 durationMinutes)
                 }
 
+                DropArea {
+                    id: dayTimelineDrop
+                    objectName: "dayTimelineDrop"
+                    anchors.left: parent.left
+                    anchors.leftMargin: 68
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    z: 3
+                    keys: ["omacalendar-event", "omacalendar-task"]
+                    readonly property int previewMinute:
+                        root.snapMinute(drag.y / root.pixelsPerHour * 60
+                                        + root.firstHour * 60)
+                    onDropped: drop => {
+                        const draggedTask = drop.source ? drop.source["taskData"] : null
+                        if (draggedTask) {
+                            root.taskDroppedOnTime(draggedTask, root.currentDate,
+                                                   dayTimelineDrop.previewMinute)
+                            drop.acceptProposedAction()
+                            return
+                        }
+                        const draggedEvent = drop.source ? drop.source["eventData"] : null
+                        if (draggedEvent && root.eventEditable(draggedEvent)) {
+                            const duration = draggedEvent.allDay
+                                    ? root.defaultDurationMinutes
+                                    : Math.max(15, Math.round((root.eventEnd(draggedEvent)
+                                                               - root.eventStart(draggedEvent)) / 60000))
+                            root.eventTimeChanged(draggedEvent, root.currentDate,
+                                                  dayTimelineDrop.previewMinute, duration)
+                            drop.acceptProposedAction()
+                        }
+                    }
+                    Rectangle {
+                        visible: dayTimelineDrop.containsDrag
+                        x: 4
+                        width: parent.width - 8
+                        y: (dayTimelineDrop.previewMinute / 60 - root.firstHour)
+                           * root.pixelsPerHour
+                        height: root.defaultDurationMinutes / 60 * root.pixelsPerHour
+                        radius: Theme.radiusSM
+                        color: Theme.alpha(Theme.accent, 0.2)
+                        border.color: Theme.accent
+                        border.width: 2
+                    }
+                }
+
                 Repeater {
                     model: root.timedEvents
                     delegate: TimelineEvent {
@@ -305,6 +415,7 @@ Item {
                         durationMinutes: durationValue
                         pixelsPerHour: root.pixelsPerHour
                         onActivated: value => root.eventActivated(value)
+                        onContextMenuRequested: value => root.eventContextMenuRequested(value)
                         onRescheduleRequested: (value, startMinute, durationMinutes,
                                                 dayOffset) => {
                             root.eventTimeChanged(value,

@@ -7,6 +7,7 @@ namespace {
 
 constexpr qsizetype kMaximumTitleLength = 1024;
 constexpr qsizetype kMaximumNotesLength = 16 * 1024;
+constexpr qsizetype kMaximumRecurrenceLength = 512;
 
 QString jsonString(const QJsonObject& object, const char* key) {
   return object.value(QString::fromLatin1(key)).toString();
@@ -40,12 +41,28 @@ QJsonObject toJson(const Task& task) {
       {QStringLiteral("completed"), task.completed},
       {QStringLiteral("completedAt"), isoUtc(task.completedAt)},
       {QStringLiteral("priority"), task.priority},
+      {QStringLiteral("recurrenceRule"), task.recurrenceRule},
       {QStringLiteral("parentId"), task.parentId},
       {QStringLiteral("position"), task.position},
       {QStringLiteral("dirty"), task.dirty},
       {QStringLiteral("localRevision"), task.localRevision},
       {QStringLiteral("createdAt"), isoUtc(task.createdAt)},
       {QStringLiteral("updatedAt"), isoUtc(task.updatedAt)},
+  };
+}
+
+QJsonObject toJson(const TaskReminderJob& reminder) {
+  return {
+      {QStringLiteral("id"), reminder.id},
+      {QStringLiteral("kind"), QStringLiteral("task")},
+      {QStringLiteral("taskId"), reminder.taskId},
+      {QStringLiteral("fireAt"), isoUtc(reminder.fireAt)},
+      {QStringLiteral("snoozedUntil"), isoUtc(reminder.snoozedUntil)},
+      {QStringLiteral("state"), reminder.state},
+      {QStringLiteral("taskRevision"), reminder.taskRevision},
+      {QStringLiteral("claimedAt"), isoUtc(reminder.claimedAt)},
+      {QStringLiteral("leaseExpiresAt"), isoUtc(reminder.leaseExpiresAt)},
+      {QStringLiteral("deliveredAt"), isoUtc(reminder.deliveredAt)},
   };
 }
 
@@ -94,6 +111,10 @@ Task taskFromJson(const QJsonObject& object) {
   task.completed = object.value(QStringLiteral("completed")).toBool();
   task.completedAt = dateTimeFromIso(jsonString(object, "completedAt"));
   task.priority = object.value(QStringLiteral("priority")).toInt();
+  task.recurrenceRule = jsonString(object, "recurrenceRule").trimmed();
+  if (task.recurrenceRule.startsWith(QStringLiteral("RRULE:"), Qt::CaseInsensitive)) {
+    task.recurrenceRule = task.recurrenceRule.sliced(6).trimmed();
+  }
   task.parentId = jsonString(object, "parentId");
   task.position = jsonString(object, "position");
   task.rawPayload = jsonString(object, "rawPayload");
@@ -122,6 +143,19 @@ QString validateTask(const Task& task) {
   }
   if (task.dueUtc.isValid() && !task.dueDate.isValid()) {
     return QStringLiteral("A due time needs a due day");
+  }
+  if (!task.recurrenceRule.isEmpty()) {
+    if (task.recurrenceRule.size() > kMaximumRecurrenceLength) {
+      return QStringLiteral("The repeat rule is too long");
+    }
+    for (const QChar ch : task.recurrenceRule) {
+      if (ch.unicode() < 0x20 || ch.unicode() == 0x7f) {
+        return QStringLiteral("The repeat rule contains invalid characters");
+      }
+    }
+    if (!task.recurrenceRule.startsWith(QStringLiteral("FREQ="), Qt::CaseInsensitive)) {
+      return QStringLiteral("The repeat rule must start with FREQ=");
+    }
   }
   return {};
 }

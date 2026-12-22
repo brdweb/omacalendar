@@ -366,6 +366,12 @@ AppController::AppController(QObject* parent)
           }
           return;
         }
+        if (event == QStringLiteral("reminders.changed")) {
+          if (m_remindersLoaded) {
+            scheduleRefresh(RefreshReminders);
+          }
+          return;
+        }
         if (event == QStringLiteral("events.changed")) {
           // Subscriptions announce a refresh only through changed events.
           refreshAccountSyncStates(true);
@@ -518,30 +524,308 @@ void AppController::sendTaskMutation(const QString& method, const QJsonObject& p
   send(method, params, [this](const QJsonValue&) { setError({}); });
 }
 
-void AppController::createTask(const QVariantMap& task) {
-  sendTaskMutation(QStringLiteral("tasks.create"),
-                   {{QStringLiteral("task"), QJsonObject::fromVariantMap(task)}});
+QVariantList AppController::reminders() const { return m_reminders; }
+QVariantMap AppController::icsSubscriptions() const { return m_icsSubscriptions; }
+
+void AppController::loadReminders() {
+  if (!connected()) {
+    return;
+  }
+  m_remindersLoaded = true;
+  send(
+      QStringLiteral("reminders.list"), {{QStringLiteral("limit"), 200}},
+      [this](const QJsonValue& value) {
+        m_reminders = variantList(value, QStringLiteral("reminders"));
+        m_remindersModel.replace(m_reminders);
+        emit remindersChanged();
+      },
+      false, [](const QJsonObject&) { return true; });
 }
 
-void AppController::updateTask(const QVariantMap& task) {
+void AppController::snoozeReminder(const qint64 reminderId, const int minutes,
+                                   const QString& kind) {
+  if (!connected() || reminderId <= 0) {
+    return;
+  }
+  send(QStringLiteral("reminders.snooze"),
+       {{QStringLiteral("reminderId"), reminderId},
+        {QStringLiteral("minutes"), minutes},
+        {QStringLiteral("kind"), kind}},
+       [this](const QJsonValue&) {
+         setStatus(tr("Reminder snoozed"));
+         if (m_remindersLoaded) {
+           loadReminders();
+         }
+       });
+}
+
+void AppController::dismissReminder(const qint64 reminderId, const QString& kind) {
+  if (!connected() || reminderId <= 0) {
+    return;
+  }
+  send(QStringLiteral("reminders.dismiss"),
+       {{QStringLiteral("reminderId"), reminderId}, {QStringLiteral("kind"), kind}},
+       [this](const QJsonValue&) {
+         setStatus(tr("Reminder dismissed"));
+         if (m_remindersLoaded) {
+           loadReminders();
+         }
+       });
+}
+
+void AppController::loadIcsSubscriptions() {
+  if (!connected()) {
+    return;
+  }
+  send(
+      QStringLiteral("ics.status"), {},
+      [this](const QJsonValue& value) {
+        QVariantMap map;
+        const QJsonArray subs =
+            value.toObject().value(QStringLiteral("subscriptions")).toArray();
+        for (const QJsonValue& item : subs) {
+          const QVariantMap entry = item.toObject().toVariantMap();
+          const QString accountId = entry.value(QStringLiteral("accountId")).toString();
+          if (!accountId.isEmpty()) {
+            map.insert(accountId, entry);
+          }
+        }
+        m_icsSubscriptions = std::move(map);
+        emit icsSubscriptionsChanged();
+      },
+      false, [](const QJsonObject&) { return true; });
+}
+
+void AppController::updateIcsSubscription(const QVariantMap& config) {
+  if (!connected()) {
+    setError(tr("Connect to the calendar service to update subscriptions"));
+    return;
+  }
+  const QJsonObject params = QJsonObject::fromVariantMap(config);
+  send(QStringLiteral("ics.update"), params, [this](const QJsonValue&) {
+    setStatus(tr("Subscription updated"));
+    refreshParts(RefreshAccounts | RefreshCalendars);
+    loadIcsSubscriptions();
+  });
+}
+
+void AppController::renameLocalCalendar(const QString& calendarId,
+                                        const QString& name) {
+  const QString trimmed = name.trimmed();
+  if (calendarId.isEmpty() || trimmed.isEmpty()) {
+    return;
+  }
+  setCalendarPreference(calendarId, QStringLiteral("name"), trimmed);
+}
+
+QVariantMap AppController::cachedTask(const QString& taskId) const {
+  for (const QVariant& item : std::as_const(m_tasks)) {
+    const QVariantMap map = item.toMap();
+    if (map.value(QStringLiteral("id")).toString() == taskId) {
+      return map;
+    }
+  }
+  return {};
+}
+
+void AppController::createTaskWithHistory(const QVariantMap& task,
+                                          const HistoryMode mode) {
+  if (!connected()) {
+    setError(tr("Connect to the calendar service to change tasks"));
+    return;
+  }
+  send(
+      QStringLiteral("tasks.create"),
+      {{QStringLiteral("task"), QJsonObject::fromVariantMap(task)}},
+      [this, mode](const QJsonValue& value) {
+        finishHistoryStep(mode);
+        setError({});
+        const QVariantMap created = value.toObject().toVariantMap();
+        HistoryEntry inverse;
+        inverse.kind = HistoryEntry::Kind::TaskRemove;
+        inverse.event = created;
+        recordInverse(mode, inverse);
+        if (mode == HistoryMode::Record) {
+          setStatus(tr("Task created"));
+          emit mutationCompleted(tr("Task created"), true);
+        } else {
+          setStatus(mode == HistoryMode::Undo ? tr("Undone") : tr("Redone"));
+        }
+        loadTasks();
+      },
+      true, historyFailureHandler(mode));
+}
+
+void AppController::updateTaskWithHistory(const QVariantMap& task,
+                                          const HistoryMode mode,
+                                          const QVariantMap& knownPrior) {
+  if (!connected()) {
+    setError(tr("Connect to the calendar service to change tasks"));
+    return;
+  }
+  const QString taskId = task.value(QStringLiteral("id")).toString();
+  const QVariantMap prior = knownPrior.isEmpty() ? cachedTask(taskId) : knownPrior;
   QJsonObject params{{QStringLiteral("task"), QJsonObject::fromVariantMap(task)}};
-  if (task.contains(QStringLiteral("localRevision"))) {
+  if (mode == HistoryMode::Record && task.contains(QStringLiteral("localRevision"))) {
     params.insert(QStringLiteral("expectedLocalRevision"),
                   task.value(QStringLiteral("localRevision")).toLongLong());
   }
-  sendTaskMutation(QStringLiteral("tasks.update"), params);
+  send(
+      QStringLiteral("tasks.update"), params,
+      [this, mode, prior, task](const QJsonValue& value) {
+        finishHistoryStep(mode);
+        setError({});
+        const QJsonObject result = value.toObject();
+        QVariantMap updated = result.toVariantMap();
+        const bool movedList =
+            !prior.isEmpty() && prior.value(QStringLiteral("listId")).toString() !=
+                                    updated.value(QStringLiteral("listId")).toString();
+        const bool spawnedNext = result.contains(QStringLiteral("nextTask"));
+        if (!prior.isEmpty() && !spawnedNext) {
+          HistoryEntry inverse;
+          if (movedList) {
+            inverse.kind = HistoryEntry::Kind::TaskMove;
+            inverse.event = updated;
+            inverse.previous = prior;
+          } else {
+            inverse.kind = HistoryEntry::Kind::TaskRestore;
+            inverse.event = prior;
+            inverse.event.insert(QStringLiteral("id"),
+                                 updated.value(QStringLiteral("id")));
+            inverse.previous = updated;
+          }
+          recordInverse(mode, inverse);
+        } else if (mode == HistoryMode::Record && !m_redoHistory.isEmpty()) {
+          m_redoHistory.clear();
+          emit historyChanged();
+        }
+        const bool undoable = !prior.isEmpty() && !spawnedNext;
+        if (mode == HistoryMode::Record) {
+          const QString msg =
+              movedList ? tr("Task moved")
+              : (task.contains(QStringLiteral("completed")) && task.size() == 2)
+                  ? (task.value(QStringLiteral("completed")).toBool()
+                         ? tr("Task completed")
+                         : tr("Task reopened"))
+                  : tr("Task updated");
+          setStatus(msg);
+          emit mutationCompleted(msg, undoable);
+        } else {
+          setStatus(mode == HistoryMode::Undo ? tr("Undone") : tr("Redone"));
+        }
+        loadTasks();
+      },
+      true, historyFailureHandler(mode));
+}
+
+void AppController::removeTaskWithHistory(const QString& taskId, const HistoryMode mode,
+                                          const QVariantMap& knownPrior) {
+  if (!connected()) {
+    setError(tr("Connect to the calendar service to change tasks"));
+    return;
+  }
+  const QVariantMap prior = knownPrior.isEmpty() ? cachedTask(taskId) : knownPrior;
+  send(
+      QStringLiteral("tasks.remove"), {{QStringLiteral("taskId"), taskId}},
+      [this, mode, prior](const QJsonValue&) {
+        finishHistoryStep(mode);
+        setError({});
+        if (!prior.isEmpty()) {
+          QVariantMap recreate = prior;
+          recreate.remove(QStringLiteral("id"));
+          recreate.remove(QStringLiteral("localRevision"));
+          recreate.remove(QStringLiteral("createdAt"));
+          recreate.remove(QStringLiteral("updatedAt"));
+          recreate.remove(QStringLiteral("dirty"));
+          HistoryEntry inverse;
+          inverse.kind = HistoryEntry::Kind::TaskCreate;
+          inverse.event = recreate;
+          recordInverse(mode, inverse);
+        }
+        if (mode == HistoryMode::Record) {
+          setStatus(tr("Task deleted"));
+          emit mutationCompleted(tr("Task deleted"), !prior.isEmpty());
+        } else {
+          setStatus(mode == HistoryMode::Undo ? tr("Undone") : tr("Redone"));
+        }
+        loadTasks();
+      },
+      true, historyFailureHandler(mode));
+}
+
+void AppController::moveTaskWithHistory(const QString& taskId,
+                                        const QString& targetListId,
+                                        const qint64 expectedLocalRevision,
+                                        const HistoryMode mode,
+                                        const QString& knownSourceListId) {
+  if (!connected()) {
+    setError(tr("Connect to the calendar service to change tasks"));
+    return;
+  }
+  const QVariantMap prior = cachedTask(taskId);
+  const QString sourceListId = knownSourceListId.isEmpty()
+                                   ? prior.value(QStringLiteral("listId")).toString()
+                                   : knownSourceListId;
+  QJsonObject params{{QStringLiteral("taskId"), taskId},
+                     {QStringLiteral("targetListId"), targetListId}};
+  if (mode == HistoryMode::Record && expectedLocalRevision >= 0) {
+    params.insert(QStringLiteral("expectedLocalRevision"), expectedLocalRevision);
+  }
+  send(
+      QStringLiteral("tasks.move"), params,
+      [this, mode, sourceListId](const QJsonValue& value) {
+        finishHistoryStep(mode);
+        setError({});
+        const QVariantMap moved = value.toObject().toVariantMap();
+        if (!sourceListId.isEmpty()) {
+          HistoryEntry inverse;
+          inverse.kind = HistoryEntry::Kind::TaskMove;
+          inverse.event = moved;
+          inverse.previous = {{QStringLiteral("listId"), sourceListId}};
+          recordInverse(mode, inverse);
+        }
+        if (mode == HistoryMode::Record) {
+          setStatus(tr("Task moved"));
+          emit mutationCompleted(tr("Task moved"), !sourceListId.isEmpty());
+        } else {
+          setStatus(mode == HistoryMode::Undo ? tr("Undone") : tr("Redone"));
+        }
+        loadTasks();
+      },
+      true, historyFailureHandler(mode));
+}
+
+void AppController::createTask(const QVariantMap& task) {
+  createTaskWithHistory(task, HistoryMode::Record);
+}
+
+void AppController::updateTask(const QVariantMap& task) {
+  updateTaskWithHistory(task, HistoryMode::Record);
 }
 
 void AppController::setTaskCompleted(const QString& taskId, const bool completed) {
-  sendTaskMutation(QStringLiteral("tasks.update"),
-                   {{QStringLiteral("task"),
-                     QJsonObject{{QStringLiteral("id"), taskId},
-                                 {QStringLiteral("completed"), completed}}}});
+  updateTaskWithHistory(
+      {{QStringLiteral("id"), taskId}, {QStringLiteral("completed"), completed}},
+      HistoryMode::Record);
 }
 
 void AppController::removeTask(const QString& taskId) {
-  sendTaskMutation(QStringLiteral("tasks.remove"),
-                   {{QStringLiteral("taskId"), taskId}});
+  removeTaskWithHistory(taskId, HistoryMode::Record);
+}
+
+void AppController::moveTask(const QString& taskId, const QString& targetListId,
+                             const qint64 expectedLocalRevision) {
+  moveTaskWithHistory(taskId, targetListId, expectedLocalRevision, HistoryMode::Record);
+}
+
+void AppController::upsertLocalTaskList(const QVariantMap& list) {
+  sendTaskMutation(QStringLiteral("taskLists.upsert"),
+                   {{QStringLiteral("list"), QJsonObject::fromVariantMap(list)}});
+}
+
+void AppController::removeLocalTaskList(const QString& listId) {
+  sendTaskMutation(QStringLiteral("taskLists.remove"),
+                   {{QStringLiteral("listId"), listId}});
 }
 
 void AppController::setTaskListEnabled(const QString& listId, const bool enabled) {
@@ -563,6 +847,7 @@ PresentationListModel* AppController::operationsModel() { return &m_operationsMo
 PresentationListModel* AppController::searchResultsModel() {
   return &m_searchResultsModel;
 }
+PresentationListModel* AppController::remindersModel() { return &m_remindersModel; }
 QVariantMap AppController::preferences() const { return m_preferences; }
 bool AppController::widgetInstalled() const { return m_widgetInstalled; }
 QString AppController::activeCalendarSetId() const { return m_activeCalendarSetId; }
@@ -825,6 +1110,9 @@ void AppController::refreshParts(const int parts) {
   if ((parts & RefreshTasks) != 0) {
     loadTasks();
   }
+  if ((parts & RefreshReminders) != 0) {
+    loadReminders();
+  }
   if ((parts & RefreshEvents) != 0) {
     if (!m_rangeStart.isValid() || !m_rangeEnd.isValid()) {
       m_rangeStart = QDate::currentDate().addDays(-14);
@@ -853,7 +1141,16 @@ QStringList AppController::preferenceKeys() {
           QStringLiteral("defaultReminderMinutes"),
           QStringLiteral("defaultAllDayReminderMinutes"),
           QStringLiteral("calendarDefaultReminders"),
-          QStringLiteral("onboardingDismissed")};
+          QStringLiteral("onboardingDismissed"),
+          QStringLiteral("customConferenceUrlTemplate"),
+          QStringLiteral("quietHoursEnabled"),
+          QStringLiteral("quietHoursStart"),
+          QStringLiteral("quietHoursEnd"),
+          QStringLiteral("taskRemindersEnabled"),
+          QStringLiteral("taskReminderHour"),
+          QStringLiteral("showTasksInCalendar"),
+          QStringLiteral("timelineZoom"),
+          QStringLiteral("eventTemplates")};
 }
 
 void AppController::markPreferencesLoaded() {
@@ -1038,6 +1335,9 @@ QVariantMap AppController::parseQuickAdd(const QString& text) const {
       {QStringLiteral("title"), draft.title},
       {QStringLiteral("location"), draft.location},
       {QStringLiteral("recurrenceRule"), draft.recurrenceRule},
+      {QStringLiteral("calendarHint"), draft.calendarHint},
+      {QStringLiteral("reminderMinutes"), draft.reminderMinutes},
+      {QStringLiteral("isTask"), draft.isTask},
       {QStringLiteral("date"),
        draft.date.isValid() ? draft.date.toString(Qt::ISODate) : QString()},
       {QStringLiteral("endDate"),
@@ -1443,6 +1743,7 @@ void AppController::addIcsSubscription(const QVariantMap& config) {
   send(QStringLiteral("accounts.addIcs"), params, [this](const QJsonValue&) {
     setStatus(tr("Refreshing calendar subscription…"));
     refresh();
+    loadIcsSubscriptions();
   });
 }
 
@@ -2318,6 +2619,21 @@ void AppController::applyHistoryEntry(const HistoryEntry& entry,
       }
       undeleteWithHistory(entry, mode);
       return;
+    case HistoryEntry::Kind::TaskCreate:
+      createTaskWithHistory(entry.event, mode);
+      return;
+    case HistoryEntry::Kind::TaskRestore:
+      updateTaskWithHistory(entry.event, mode, entry.previous);
+      return;
+    case HistoryEntry::Kind::TaskRemove:
+      removeTaskWithHistory(entry.event.value(QStringLiteral("id")).toString(), mode,
+                            entry.event);
+      return;
+    case HistoryEntry::Kind::TaskMove:
+      moveTaskWithHistory(entry.event.value(QStringLiteral("id")).toString(),
+                          entry.previous.value(QStringLiteral("listId")).toString(), -1,
+                          mode, entry.event.value(QStringLiteral("listId")).toString());
+      return;
   }
 }
 
@@ -2598,6 +2914,38 @@ void AppController::processPendingDeepLink() {
     emit openSectionRequested(QStringLiteral("invitations"));
   } else if (route == QStringLiteral("conflicts")) {
     emit openSectionRequested(QStringLiteral("conflicts"));
+  } else if (route == QStringLiteral("reminders")) {
+    emit openSectionRequested(QStringLiteral("reminders"));
+  } else if (route == QStringLiteral("tasks")) {
+    emit openSectionRequested(QStringLiteral("tasks"));
+  } else if (route == QStringLiteral("quick-add") ||
+             route == QStringLiteral("quickadd")) {
+    emit openQuickAddRequested();
+  } else if (route == QStringLiteral("search")) {
+    const QUrlQuery query(url);
+    emit openSearchRequested(query.queryItemValue(QStringLiteral("q")));
+  } else if (route == QStringLiteral("date")) {
+    const QString target = QUrl::fromPercentEncoding(path.toUtf8()).trimmed();
+    const QDate parsed =
+        target.compare(QStringLiteral("today"), Qt::CaseInsensitive) == 0
+            ? QDate::currentDate()
+            : QDate::fromString(target, Qt::ISODate);
+    if (parsed.isValid()) {
+      setSelectedDate(QDateTime(parsed, QTime(12, 0)));
+      emit openDateRequested(parsed);
+    } else {
+      setError(tr("The date link is not valid"));
+    }
+  } else if (route == QStringLiteral("view")) {
+    const QString view = path.trimmed().toLower();
+    static const QStringList kViews = {QStringLiteral("agenda"), QStringLiteral("day"),
+                                       QStringLiteral("week"), QStringLiteral("month"),
+                                       QStringLiteral("year")};
+    if (kViews.contains(view)) {
+      emit openViewRequested(view);
+    } else {
+      setError(tr("The view link is not supported"));
+    }
   } else if (route == QStringLiteral("settings")) {
     emit openSectionRequested(path.startsWith(QStringLiteral("accounts"))
                                   ? QStringLiteral("accounts")

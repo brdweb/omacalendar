@@ -51,12 +51,17 @@ qt_add_qml_module(omacalendar
     qml/components/AttendeeEditor.qml
     qml/components/AvailabilityStrip.qml
     qml/components/CalendarSidebar.qml
+    qml/components/CommandPaletteDialog.qml
     qml/components/ConflictMergeDialog.qml
     qml/components/EmptyState.qml
     qml/components/ErrorBanner.qml
     qml/components/EventChip.qml
+    qml/components/EventContextMenu.qml
     qml/components/EventEditor.qml
+    qml/components/EventPopover.qml
     qml/components/EventRow.qml
+    qml/components/EventTemplateDialog.qml
+    qml/components/GoToDateDialog.qml
     qml/components/IcsExportDialog.qml
     qml/components/IcsFileDropArea.qml
     qml/components/IcsImportDialog.qml

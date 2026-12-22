@@ -181,6 +181,23 @@ QtObject {
     function updateTask(value) { value }
     function setTaskCompleted(id, completed) { id; completed }
     function removeTask(id) { id }
+    function moveTask(id, listId, rev) { id; listId; rev }
+    function upsertLocalTaskList(list) { list }
+    function removeLocalTaskList(id) { id }
+    function setTaskListEnabled(id, enabled) { id; enabled }
+    property var reminders: []
+    property var icsSubscriptions: ({})
+    readonly property var remindersModel: null
+    function loadReminders() {}
+    function snoozeReminder(id, minutes, kind) { id; minutes; kind }
+    function dismissReminder(id, kind) { id; kind }
+    function loadIcsSubscriptions() {}
+    function updateIcsSubscription(config) { config }
+    function renameLocalCalendar(id, name) { id; name }
+    function canOpenExternalEventUrl(value) {
+        return typeof value === "string"
+                && (value.indexOf("https://") === 0 || value.indexOf("http://") === 0)
+    }
     function loadEventAttachments(id, recurrenceId) {
         eventAttachments = {"eventId": id, "recurrenceId": recurrenceId,
                             "attachments": []}
@@ -216,6 +233,10 @@ QtObject {
     signal createEventRequested(var draft)
     signal openIcsImportRequested(url file)
     signal openSectionRequested(string section)
+    signal openQuickAddRequested()
+    signal openSearchRequested(string query)
+    signal openDateRequested(date dateValue)
+    signal openViewRequested(string viewName)
     signal windowActivationRequested()
     signal icsImportPreviewReady(var preview)
     signal icsImportCompleted(var result)

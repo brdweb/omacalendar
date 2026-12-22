@@ -1115,6 +1115,50 @@ QString componentEventColor(icalcomponent* component) {
   return eventColorFromProperty(fromIcal(icalproperty_get_color(property)));
 }
 
+QString componentConferenceUrl(icalcomponent* component, const Event& event) {
+  QString fallback;
+  for (icalproperty* property =
+           icalcomponent_get_first_property(component, ICAL_CONFERENCE_PROPERTY);
+       property != nullptr; property = icalcomponent_get_next_property(
+                                component, ICAL_CONFERENCE_PROPERTY)) {
+    const QString value =
+        safeWebUrl(fromIcal(icalproperty_get_conference(property)), true);
+    if (value.isEmpty()) {
+      continue;
+    }
+    const QString feature = parameterValue(property, "FEATURE").toUpper();
+    if (feature.contains(QStringLiteral("VIDEO"))) {
+      return value;
+    }
+    if (fallback.isEmpty()) {
+      fallback = value;
+    }
+  }
+  if (!fallback.isEmpty()) {
+    return fallback;
+  }
+  if (const QString fromUrl = detectedMeetingUrl(event.url); !fromUrl.isEmpty()) {
+    return fromUrl;
+  }
+  if (const QString fromLocation = detectedMeetingUrl(event.location);
+      !fromLocation.isEmpty()) {
+    return fromLocation;
+  }
+  return detectedMeetingUrl(event.description);
+}
+
+bool hasConferenceUri(icalcomponent* component, const QString& uri) {
+  for (icalproperty* property =
+           icalcomponent_get_first_property(component, ICAL_CONFERENCE_PROPERTY);
+       property != nullptr; property = icalcomponent_get_next_property(
+                                component, ICAL_CONFERENCE_PROPERTY)) {
+    if (safeWebUrl(fromIcal(icalproperty_get_conference(property)), true) == uri) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void removeProperties(icalcomponent* component, const icalproperty_kind kind) {
   for (icalproperty* property = icalcomponent_get_first_property(component, kind);
        property != nullptr;) {
@@ -1577,6 +1621,7 @@ ICalendarParseResult ICalendarCodec::parse(const QByteArray& payload) {
     event.description = textProperty(component, ICAL_DESCRIPTION_PROPERTY);
     event.location = textProperty(component, ICAL_LOCATION_PROPERTY);
     event.url = textProperty(component, ICAL_URL_PROPERTY);
+    event.conferenceUrl = componentConferenceUrl(component, event);
     event.color = componentEventColor(component);
     event.createdAt = utcChangeTime(component, ICAL_CREATED_PROPERTY);
     // RFC 5545 3.8.7.2: without METHOD, DTSTAMP is the store revision time.
@@ -1846,6 +1891,25 @@ ICalendarSerializeResult ICalendarCodec::serialize(const Event& event,
                                       QStringLiteral("Unable to serialize event URL"));
     return result;
   }
+  if (const QString conference = safeWebUrl(event.conferenceUrl, true);
+      !conference.isEmpty()) {
+    icalproperty* property =
+        icalproperty_new_conference(conference.toUtf8().constData());
+    if (property == nullptr) {
+      result.error =
+          serializationError(QStringLiteral("allocation_failed"),
+                             QStringLiteral("Unable to serialize conference URL"));
+      return result;
+    }
+    icalproperty_set_parameter_from_string(property, "VALUE", "URI");
+    icalproperty_set_parameter_from_string(property, "FEATURE", "VIDEO");
+    if (!addProperty(component, property)) {
+      result.error =
+          serializationError(QStringLiteral("allocation_failed"),
+                             QStringLiteral("Unable to serialize conference URL"));
+      return result;
+    }
+  }
 
   if (!event.organizer.isEmpty()) {
     const QString address = attendeeAddress(event.organizer);
@@ -2060,6 +2124,26 @@ ICalendarSerializeResult ICalendarCodec::patch(const Event& event,
         QStringLiteral("allocation_failed"),
         QStringLiteral("Unable to patch the retained CalDAV resource"));
     return result;
+  }
+  // Preserve existing CONFERENCE properties; append when conferenceUrl is new.
+  if (const QString conference = safeWebUrl(event.conferenceUrl, true);
+      !conference.isEmpty() && !hasConferenceUri(targetEvent, conference)) {
+    icalproperty* property =
+        icalproperty_new_conference(conference.toUtf8().constData());
+    if (property == nullptr) {
+      result.error =
+          serializationError(QStringLiteral("allocation_failed"),
+                             QStringLiteral("Unable to patch conference URL"));
+      return result;
+    }
+    icalproperty_set_parameter_from_string(property, "VALUE", "URI");
+    icalproperty_set_parameter_from_string(property, "FEATURE", "VIDEO");
+    if (!addProperty(targetEvent, property)) {
+      result.error =
+          serializationError(QStringLiteral("allocation_failed"),
+                             QStringLiteral("Unable to patch conference URL"));
+      return result;
+    }
   }
   if (!mergeAttendees(targetEvent, event.attendees, &result.error)) {
     return result;

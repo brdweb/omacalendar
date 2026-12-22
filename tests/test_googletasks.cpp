@@ -506,6 +506,15 @@ class GoogleTasksTest final : public QObject {
     QTest::qWait(20);
     QVERIFY(failed.isEmpty());
   }
+
+  void createTaskUrlIncludesParentQueryParam() {
+    const QUrl rootUrl = google::taskCreateRequestUrl(QStringLiteral("list-1"));
+    QVERIFY(!rootUrl.hasQuery());
+    const QUrl childUrl = google::taskCreateRequestUrl(QStringLiteral("list-1"),
+                                                       QStringLiteral("parent-42"));
+    QCOMPARE(QUrlQuery(childUrl).queryItemValue(QStringLiteral("parent")),
+             QStringLiteral("parent-42"));
+  }
 };
 
 QTEST_GUILESS_MAIN(GoogleTasksTest)

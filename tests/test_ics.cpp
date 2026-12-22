@@ -62,6 +62,7 @@ class IcsServiceTest final : public QObject {
   void subscriptionWithWindowsTzidHonoursExdate();
   void newIcsSubscriptionIgnoresAlarmsByDefault();
   void feedAlarmsAreDedupedAndCappedPerEvent();
+  void detectsMeetingUrlInSubscribedFeed();
 };
 
 void IcsServiceTest::preservesCompleteRecurrenceAcrossFeedRefreshAndImport() {
@@ -703,6 +704,21 @@ esac
       database.providerState(account.id, {}, QStringLiteral("has_credentials"), false)
           .toBool());
   qputenv("PATH", originalPath);
+}
+
+void IcsServiceTest::detectsMeetingUrlInSubscribedFeed() {
+  const QByteArray payload = QByteArrayLiteral(
+      "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+      "BEGIN:VEVENT\r\nUID:zoom-feed@example.test\r\n"
+      "DTSTART:20260910T150000Z\r\nDTEND:20260910T160000Z\r\n"
+      "SUMMARY:Team Sync\r\n"
+      "DESCRIPTION:Join at https://acme.zoom.us/j/123456789?pwd=abc.\r\n"
+      "END:VEVENT\r\nEND:VCALENDAR\r\n");
+  const auto parsed = caldav::ICalendarCodec::parse(payload);
+  QVERIFY2(parsed.ok(), qPrintable(parsed.error.message));
+  QCOMPARE(parsed.events.size(), 1);
+  QCOMPARE(parsed.events.first().conferenceUrl,
+           QStringLiteral("https://acme.zoom.us/j/123456789?pwd=abc"));
 }
 
 QTEST_MAIN(IcsServiceTest)

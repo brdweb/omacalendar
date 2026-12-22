@@ -292,7 +292,7 @@ endif()
 install(TARGETS omacalendard omacalendarctl
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
-install(PROGRAMS scripts/omacalendar-widgetctl
+install(PROGRAMS scripts/omacalendar-widgetctl scripts/omacalendar-mcp
   DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 install(FILES packaging/man/omacalendarctl.1

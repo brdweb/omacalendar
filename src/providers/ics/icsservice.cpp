@@ -320,6 +320,70 @@ bool IcsService::addSubscription(const QString& url, const QString& displayName,
   return true;
 }
 
+bool IcsService::updateSubscription(const QString& accountId,
+                                    const QString& displayName, const QString& url,
+                                    const int refreshSeconds, QString* errorMessage) {
+  if (m_database == nullptr || !m_database->isOpen()) {
+    if (errorMessage != nullptr) {
+      *errorMessage = QStringLiteral("Database is unavailable");
+    }
+    return false;
+  }
+  Account account = m_database->account(accountId, errorMessage);
+  if (account.id.isEmpty() || account.provider != ProviderKind::Ics) {
+    if (errorMessage != nullptr) {
+      *errorMessage = QStringLiteral("ICS subscription not found");
+    }
+    return false;
+  }
+  IcsSubscription subscription = m_database->icsSubscription(accountId, errorMessage);
+  if (subscription.accountId.isEmpty()) {
+    return false;
+  }
+  bool urlChanged = false;
+  const QString trimmedUrl = url.trimmed();
+  if (!trimmedUrl.isEmpty()) {
+    QUrl normalized;
+    if (!normalizeSubscriptionUrl(trimmedUrl, &normalized, errorMessage)) {
+      return false;
+    }
+    const QString encoded = normalized.toString(QUrl::FullyEncoded);
+    if (encoded != subscription.url) {
+      subscription.url = encoded;
+      subscription.etag.clear();
+      subscription.lastModified.clear();
+      account.endpoint = encoded;
+      urlChanged = true;
+    }
+  }
+  const QString trimmedName = displayName.trimmed();
+  if (!trimmedName.isEmpty()) {
+    account.displayName = trimmedName;
+  }
+  if (refreshSeconds > 0) {
+    subscription.refreshSeconds = qMax(kMinimumRefreshSeconds, refreshSeconds);
+  }
+  if (!m_database->upsertAccount(account, errorMessage) ||
+      !m_database->upsertIcsSubscription(subscription, errorMessage)) {
+    return false;
+  }
+  if (!trimmedName.isEmpty()) {
+    for (Calendar calendar : m_database->calendars(accountId)) {
+      calendar.name = trimmedName;
+      m_database->upsertCalendar(calendar);
+    }
+  }
+  emit accountChanged(accountId);
+  emit calendarsChanged(accountId);
+  if (urlChanged) {
+    QTimer::singleShot(0, this, [this, accountId]() {
+      QString ignored;
+      refresh(accountId, &ignored);
+    });
+  }
+  return true;
+}
+
 void IcsService::storeSubscriptionCredentials(const QString& accountId,
                                               const QString& username,
                                               const QString& password) {
@@ -989,9 +1053,11 @@ QJsonObject IcsService::subscriptionStatus(const IcsSubscription& subscription) 
   } else if (stale) {
     state = QStringLiteral("stale");
   }
+  const Account account = m_database->account(subscription.accountId);
   return {
       {QStringLiteral("accountId"), subscription.accountId},
       {QStringLiteral("provider"), QStringLiteral("ics")},
+      {QStringLiteral("displayName"), account.displayName},
       {QStringLiteral("state"), state},
       {QStringLiteral("refreshSeconds"), subscription.refreshSeconds},
       {QStringLiteral("lastSuccessAt"), isoUtc(subscription.lastSuccessAt)},

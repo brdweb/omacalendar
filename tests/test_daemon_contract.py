@@ -1761,6 +1761,50 @@ def run_tasks_contract(harness: DaemonHarness) -> None:
             "taskLists.setEnabled did not hide the list")
     harness.call("taskLists.setEnabled", {"listId": "local-tasks", "enabled": True})
 
+    # Local task list CRUD, move, search query, and recurring nextTask.
+    work_list = harness.call("taskLists.upsert", {"list": {"name": "Work", "color": "#7aa2f7"}})
+    require(work_list["name"] == "Work" and work_list["id"] != "local-tasks",
+            f"taskLists.upsert failed: {work_list}")
+    recur = harness.call("tasks.create", {"task": {
+        "listId": work_list["id"], "title": "Standup prep",
+        "dueDate": "2026-11-10", "recurrenceRule": "FREQ=WEEKLY;COUNT=2",
+    }})
+    queried = harness.call("tasks.list", {"query": "Standup"})["tasks"]
+    require([t["id"] for t in queried] == [recur["id"]], f"tasks.list query failed: {queried}")
+    moved_task = harness.call("tasks.move", {"taskId": recur["id"],
+                                             "targetListId": "local-tasks"})
+    require(moved_task["listId"] == "local-tasks", f"tasks.move failed: {moved_task}")
+    updated_move = harness.call("tasks.update", {"task": {
+        "id": recur["id"], "listId": work_list["id"], "completed": True,
+    }})
+    require(updated_move["listId"] == work_list["id"] and updated_move.get("nextTask"),
+            f"tasks.update move+complete failed: {updated_move}")
+    reminders_list = harness.call("reminders.list", {"limit": 50})["reminders"]
+    task_rems = [r for r in reminders_list if r.get("kind") == "task"]
+    require(len(task_rems) >= 1, f"reminders.list missing task reminder: {reminders_list}")
+    rid = task_rems[0]["id"]
+    snoozed = harness.call("reminders.snooze", {"reminderId": rid, "minutes": 15, "kind": "task"})
+    require(snoozed.get("snoozed") is True and snoozed.get("kind") == "task",
+            f"reminders.snooze task failed: {snoozed}")
+    dismissed = harness.call("reminders.dismiss", {"reminderId": rid, "kind": "task"})
+    require(dismissed.get("dismissed") is True and dismissed.get("kind") == "task",
+            f"reminders.dismiss task failed: {dismissed}")
+    harness.call("taskLists.remove", {"listId": work_list["id"]})
+
+    # Rename local calendar via calendars.updatePreferences.
+    default_cal = next(c for c in harness.call("calendars.list", {})["calendars"]
+                       if c["id"] == "local-default")
+    renamed = harness.call("calendars.updatePreferences", {
+        "calendarId": "local-default", "name": "Personal Local",
+    })
+    require(renamed.get("name") == "Personal Local",
+            f"local calendar rename failed: {renamed}")
+    harness.call("calendars.updatePreferences", {
+        "calendarId": "local-default", "name": default_cal["name"],
+    })
+    assert_ipc_error(harness.call_error("ics.update", {"accountId": "missing"}),
+                     "ics_update_failed", "ics.update missing account")
+
 
 def run_settings_get_many_contract(harness: DaemonHarness) -> None:
     harness.call("settings.set", {"key": "workDayStart", "value": 7})
@@ -3033,6 +3077,70 @@ def run_cli_contract(harness: DaemonHarness) -> None:
         # stdout of a raw call carries exactly one JSON response line.
         ping = run(["system.ping"])
         require(len(ping.stdout.strip().splitlines()) == 1, "raw output was not one line")
+
+        # Expanded CLI commands and default reminder parity on `add`.
+        default_ev = run(["add", "CLI default reminder tomorrow 10:00", "--json"])
+        require(default_ev.returncode == 0, f"add --json failed: {default_ev.stderr}")
+        default_ev_obj = json.loads(default_ev.stdout)
+        require(len(default_ev_obj.get("reminders", [])) == 1,
+                f"add did not apply default reminder: {default_ev_obj}")
+
+        override_ev = run(["add", "CLI custom reminder tomorrow 11:00 !30m", "--json"])
+        require(override_ev.returncode == 0, f"add !30m failed: {override_ev.stderr}")
+        override_ev_obj = json.loads(override_ev.stdout)
+        require(override_ev_obj.get("reminders") == [{"method": "popup", "minutes": 30}],
+                f"add !30m did not override reminder: {override_ev_obj}")
+
+        norem_ev = run(["add", "CLI no reminder tomorrow 12:00", "--no-reminder", "--json"])
+        require(norem_ev.returncode == 0, f"add --no-reminder failed: {norem_ev.stderr}")
+        norem_ev_obj = json.loads(norem_ev.stdout)
+        require(norem_ev_obj.get("reminders", []) == [],
+                f"add --no-reminder still attached reminder: {norem_ev_obj}")
+
+        nxt = run(["next", "--days", "7", "--json"])
+        require(nxt.returncode == 0, f"next --json failed: {nxt.stderr}")
+        require(json.loads(nxt.stdout).get("event") is not None,
+                f"next --json returned no upcoming event: {nxt.stdout}")
+
+        srch = run(["search", "CLI contract lunch", "--json"])
+        require(srch.returncode == 0, f"search --json failed: {srch.stderr}")
+        require(any(item.get("summary") == "CLI contract lunch"
+                    for item in json.loads(srch.stdout).get("events", [])),
+                f"search --json missed event: {srch.stdout}")
+
+        t_add = run(["task-add", "CLI buy coffee", "--due", "2026-11-12",
+                     "--priority", "2", "--notes", "whole bean", "--json"])
+        require(t_add.returncode == 0, f"task-add failed: {t_add.stderr}")
+        task_obj = json.loads(t_add.stdout)
+        require(task_obj.get("title") == "CLI buy coffee" and task_obj.get("priority") == 2,
+                f"task-add returned unexpected task: {task_obj}")
+        t_list = run(["tasks", "--query", "coffee", "--json"])
+        require(t_list.returncode == 0 and any(t["id"] == task_obj["id"]
+                                               for t in json.loads(t_list.stdout)["tasks"]),
+                f"tasks --query missed new task: {t_list.stdout}")
+        t_done = run(["task-done", task_obj["id"], "--json"])
+        require(t_done.returncode == 0 and json.loads(t_done.stdout).get("completed") is True,
+                f"task-done failed: {t_done.stdout} {t_done.stderr}")
+        t_reopen = run(["task-done", task_obj["id"], "--reopen", "--json"])
+        require(t_reopen.returncode == 0
+                and json.loads(t_reopen.stdout).get("completed") is False,
+                f"task-done --reopen failed: {t_reopen.stdout} {t_reopen.stderr}")
+
+        invs = run(["invitations", "--json"])
+        require(invs.returncode == 0 and isinstance(json.loads(invs.stdout).get("invitations"), list),
+                f"invitations --json failed: {invs.stdout} {invs.stderr}")
+
+        st = run(["status", "--json"])
+        require(st.returncode == 0 and json.loads(st.stdout).get("health", {}).get("ok") is True,
+                f"status --json failed: {st.stdout} {st.stderr}")
+
+        ics_out = harness.root / "cli-export.ics"
+        exp = run(["export", str(ics_out), "--calendar", "local-default", "--json"])
+        require(exp.returncode == 0 and ics_out.is_file(),
+                f"export failed: {exp.stdout} {exp.stderr}")
+        imp = run(["import", str(ics_out), "--calendar", "local-default",
+                   "--duplicates", "skip", "--json"])
+        require(imp.returncode == 0, f"import failed: {imp.stdout} {imp.stderr}")
 
         run_backup_contract(harness, run)
     finally:

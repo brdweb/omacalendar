@@ -54,6 +54,8 @@ struct ApiResponse {
 [[nodiscard]] QUrl tasksRequestUrl(const QString& taskListId, const QString& pageToken);
 [[nodiscard]] QUrl taskResourceUrl(const QString& taskListId,
                                    const QString& taskId = {});
+[[nodiscard]] QUrl taskCreateRequestUrl(const QString& taskListId,
+                                        const QString& parentTaskId = {});
 // Every authenticated API request. The bearer token must never follow a
 // redirect to another origin, so only same-origin redirects are allowed.
 [[nodiscard]] QNetworkRequest googleApiRequest(const QUrl& url,
@@ -110,7 +112,8 @@ class GoogleClient final : public QObject {
   void listTasks(const QString& accountId, const QString& taskListId,
                  const QString& pageToken, Callback callback);
   void createTask(const QString& accountId, const QString& taskListId,
-                  const QJsonObject& task, Callback callback);
+                  const QJsonObject& task, Callback callback,
+                  const QString& parentTaskId = {});
   void updateTask(const QString& accountId, const QString& taskListId,
                   const QString& taskId, const QJsonObject& task, Callback callback);
   void deleteTask(const QString& accountId, const QString& taskListId,

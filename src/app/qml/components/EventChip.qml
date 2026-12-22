@@ -17,6 +17,7 @@ ItemDelegate {
     property real dragOriginX: 0
     property real dragOriginY: 0
     signal activated(var eventData)
+    signal contextMenuRequested(var eventData)
     signal dragStarted(var eventData)
     signal dragFinished(var eventData)
 
@@ -68,6 +69,11 @@ ItemDelegate {
     Accessible.description: stateLabel
     Accessible.role: Accessible.Button
     onClicked: activated(eventData)
+
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: root.contextMenuRequested(root.eventData)
+    }
 
     Drag.active: dragHandler.active
     Drag.source: root
@@ -132,6 +138,31 @@ ItemDelegate {
             font.pixelSize: root.compact ? Theme.microFontSize : Theme.smallFontSize
             font.weight: Font.DemiBold
             elide: Text.ElideRight
+        }
+        Text {
+            textFormat: Text.PlainText
+            visible: Boolean(root.eventData.recurrenceRule
+                             || root.eventData.recurrenceId)
+            text: Theme.glyphRecurring
+            color: root.detailColor
+            font.pixelSize: Theme.microFontSize
+        }
+        Text {
+            textFormat: Text.PlainText
+            visible: Boolean(root.eventData.conferenceUrl
+                             || root.eventData.url)
+            text: Theme.glyphVideo
+            color: root.detailColor
+            font.pixelSize: Theme.microFontSize
+        }
+        Text {
+            textFormat: Text.PlainText
+            visible: !root.compact
+                     && Array.isArray(root.eventData.attendees)
+                     && root.eventData.attendees.length > 0
+            text: Theme.glyphGuests
+            color: root.detailColor
+            font.pixelSize: Theme.microFontSize
         }
         Rectangle {
             visible: root.stateText.length > 0 && root.compact

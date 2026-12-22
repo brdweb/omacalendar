@@ -32,6 +32,12 @@ Task mergeEdit(const Task& base, const Task& local, const Task& remote) {
   if (local.priority != base.priority) {
     merged.priority = local.priority;
   }
+  if (local.recurrenceRule != base.recurrenceRule) {
+    merged.recurrenceRule = local.recurrenceRule;
+  }
+  if (local.parentId != base.parentId) {
+    merged.parentId = local.parentId;
+  }
   return merged;
 }
 

@@ -45,6 +45,9 @@ Item {
     signal importRequested()
     signal quitRequested()
     signal helpRequested()
+    signal goToDateRequested()
+    signal commandPaletteRequested()
+    signal zoomTimelineRequested(int delta)
 
     // Every shortcut, for the cheat sheet. Keep it in step with the
     // Shortcut items below; test_shortcut_cheat_sheet_lists_all checks it.
@@ -61,6 +64,11 @@ Item {
         {"section": qsTr("General"), "keys": "Ctrl+Shift+Z, Ctrl+Y", "action": qsTr("Redo")},
         {"section": qsTr("General"), "keys": "?", "action": qsTr("Keyboard shortcuts")},
         {"section": qsTr("General"), "keys": "Ctrl+Q", "action": qsTr("Quit")},
+        {"section": qsTr("General"), "keys": "Ctrl+K", "action": qsTr("Command palette")},
+        {"section": qsTr("Views"), "keys": "G, Ctrl+G", "action": qsTr("Go to date")},
+        {"section": qsTr("Views"), "keys": "Ctrl+=, Ctrl++", "action": qsTr("Zoom timeline in")},
+        {"section": qsTr("Views"), "keys": "Ctrl+-", "action": qsTr("Zoom timeline out")},
+        {"section": qsTr("Views"), "keys": "Ctrl+0", "action": qsTr("Reset timeline zoom")},
         {"section": qsTr("Views"), "keys": "Alt+1 … Alt+5", "action": qsTr("Agenda, day, week, month, year")},
         {"section": qsTr("Views"), "keys": "T", "action": qsTr("Go to today")},
         {"section": qsTr("Views"), "keys": "[, ]", "action": qsTr("Previous or next period")},
@@ -267,5 +275,35 @@ Item {
         enabled: shortcuts.navigationEnabled
         context: Qt.ApplicationShortcut
         onActivated: shortcuts.helpRequested()
+    }
+    Shortcut {
+        sequences: ["G", "Ctrl+G"]
+        enabled: shortcuts.navigationEnabled
+        context: Qt.ApplicationShortcut
+        onActivated: shortcuts.goToDateRequested()
+    }
+    Shortcut {
+        sequence: "Ctrl+K"
+        enabled: !shortcuts.editorOpen
+        context: Qt.ApplicationShortcut
+        onActivated: shortcuts.commandPaletteRequested()
+    }
+    Shortcut {
+        sequences: ["Ctrl+=", "Ctrl++"]
+        enabled: !shortcuts.editorOpen
+        context: Qt.ApplicationShortcut
+        onActivated: shortcuts.zoomTimelineRequested(8)
+    }
+    Shortcut {
+        sequence: "Ctrl+-"
+        enabled: !shortcuts.editorOpen
+        context: Qt.ApplicationShortcut
+        onActivated: shortcuts.zoomTimelineRequested(-8)
+    }
+    Shortcut {
+        sequence: "Ctrl+0"
+        enabled: !shortcuts.editorOpen
+        context: Qt.ApplicationShortcut
+        onActivated: shortcuts.zoomTimelineRequested(0)
     }
 }

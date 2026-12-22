@@ -16,6 +16,7 @@ Dialog {
     title: qsTr("Export iCalendar events")
     standardButtons: Dialog.Cancel
 
+    property int firstDayOfWeek: Qt.locale().firstDayOfWeek
     property var calendarSets: []
     property var localWritableCalendars: []
     property int activeCalendarSetIndex: 0
@@ -65,16 +66,18 @@ Dialog {
         RowLayout {
             visible: exportScopeBox.currentIndex === 0
             Layout.fillWidth: true
-            AppTextField {
+            AppDateField {
                 id: rangeStartField
                 Layout.fillWidth: true
+                firstDayOfWeek: icsExportDialog.firstDayOfWeek
                 placeholderText: qsTr("YYYY-MM-DD")
                 accessibleName: qsTr("Export range start")
             }
             Text { textFormat: Text.PlainText; text: qsTr("to"); color: Theme.mutedText }
-            AppTextField {
+            AppDateField {
                 id: rangeEndField
                 Layout.fillWidth: true
+                firstDayOfWeek: icsExportDialog.firstDayOfWeek
                 placeholderText: qsTr("YYYY-MM-DD")
                 accessibleName: qsTr("Export range end")
             }

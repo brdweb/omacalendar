@@ -11,6 +11,7 @@ Drawer {
 
     property var tasks: []
     property var taskLists: []
+    property string timeFormat: "system"
     // The owner keeps this current (it ticks with the app clock), so "Today"
     // stays right overnight while the panel is open.
     property date today: new Date()
@@ -19,13 +20,15 @@ Drawer {
         return list.readOnly !== true
     })
     property string filterListId: ""
+    property string searchQuery: ""
     property bool showCompleted: false
     readonly property var rows: TaskGroups.rows(tasks, taskLists, todayKey, filterListId,
-                                                showCompleted)
+                                                showCompleted, searchQuery)
 
     signal createRequested(var task)
     signal completionRequested(string taskId, bool completed)
     signal editRequested(var task)
+    signal addSubtaskRequested(var parentTask)
 
     edge: Qt.RightEdge
     width: Math.min(Theme.panelWidth, Overlay.overlay
@@ -52,13 +55,34 @@ Drawer {
         const due = String(task.dueDate || "")
         if (!due)
             return ""
+        let label = ""
         if (due === todayKey)
-            return qsTr("Today")
-        const tomorrow = new Date(today.getFullYear(), today.getMonth(),
-                                  today.getDate() + 1)
-        if (due === TaskGroups.dayKey(tomorrow))
-            return qsTr("Tomorrow")
-        return Theme.shortDate(new Date(due + "T00:00:00"))
+            label = qsTr("Today")
+        else {
+            const tomorrow = new Date(today.getFullYear(), today.getMonth(),
+                                      today.getDate() + 1)
+            label = due === TaskGroups.dayKey(tomorrow)
+                    ? qsTr("Tomorrow")
+                    : Theme.shortDate(new Date(due + "T00:00:00"))
+        }
+        const dueUtc = String(task.dueUtc || "")
+        if (dueUtc) {
+            const parsed = new Date(dueUtc)
+            if (!isNaN(parsed.getTime()))
+                label += " " + Theme.formatTime(parsed, timeFormat)
+        }
+        return label
+    }
+
+    function priorityLabel(priority) {
+        const num = Number(priority || 0)
+        if (num >= 1 && num <= 4)
+            return qsTr("High")
+        if (num === 5)
+            return qsTr("Med")
+        if (num >= 6 && num <= 9)
+            return qsTr("Low")
+        return ""
     }
 
     // The list new tasks go into: the one shown, else the first writable one.
@@ -132,6 +156,17 @@ Drawer {
         }
 
         AppTextField {
+            id: filterField
+            objectName: "tasksFilterInput"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spacingLG
+            Layout.rightMargin: Theme.spacingLG
+            placeholderText: qsTr("Filter tasks…")
+            accessibleName: qsTr("Filter tasks")
+            onTextEdited: root.searchQuery = text
+        }
+
+        AppTextField {
             id: addField
             objectName: "addTaskField"
             Layout.fillWidth: true
@@ -182,8 +217,37 @@ Drawer {
                     ItemDelegate {
                         id: delegateItem
                         readonly property var task: rowLoader.modelData.task
+                        readonly property var taskData: task
+                        readonly property int depth: Number(rowLoader.modelData.depth || 0)
+                        property real dragOriginX: 0
+                        property real dragOriginY: 0
+                        property bool dragging: false
                         implicitHeight: Math.max(40, content.implicitHeight + 12)
                         Accessible.name: String(task.title || "")
+                        opacity: dragging ? 0.8 : 1
+                        z: dragging ? 50 : 0
+                        Drag.active: taskDrag.active
+                        Drag.source: delegateItem
+                        Drag.keys: ["omacalendar-task"]
+                        Drag.hotSpot.x: width / 2
+                        Drag.hotSpot.y: height / 2
+                        DragHandler {
+                            id: taskDrag
+                            enabled: !delegateItem.task.completed
+                            target: delegateItem
+                            onActiveChanged: {
+                                if (active) {
+                                    delegateItem.dragOriginX = delegateItem.x
+                                    delegateItem.dragOriginY = delegateItem.y
+                                    delegateItem.dragging = true
+                                } else if (delegateItem.dragging) {
+                                    delegateItem.Drag.drop()
+                                    delegateItem.x = delegateItem.dragOriginX
+                                    delegateItem.y = delegateItem.dragOriginY
+                                    delegateItem.dragging = false
+                                }
+                            }
+                        }
                         onClicked: root.editRequested(task)
                         background: Rectangle {
                             color: delegateItem.hovered ? Theme.surfaceAlt : "transparent"
@@ -191,6 +255,18 @@ Drawer {
                         contentItem: RowLayout {
                             id: content
                             spacing: Theme.spacingSM
+                            Item {
+                                visible: delegateItem.depth > 0
+                                Layout.preferredWidth: delegateItem.depth * 18
+                                Text {
+                                    textFormat: Text.PlainText
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "└"
+                                    color: Theme.mutedText
+                                    font.pixelSize: Theme.microFontSize
+                                }
+                            }
                             AppCheckBox {
                                 objectName: "taskDone-" + delegateItem.task.id
                                 checked: delegateItem.task.completed === true
@@ -214,15 +290,38 @@ Drawer {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 0
-                                Text {
-                                    textFormat: Text.PlainText
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    text: String(delegateItem.task.title || "")
-                                    color: delegateItem.task.completed ? Theme.mutedText
-                                                                       : Theme.text
-                                    font.strikeout: delegateItem.task.completed === true
-                                    font.pixelSize: Theme.smallFontSize
-                                    elide: Text.ElideRight
+                                    spacing: 4
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: String(delegateItem.task.title || "")
+                                        color: delegateItem.task.completed ? Theme.mutedText
+                                                                           : Theme.text
+                                        font.strikeout: delegateItem.task.completed === true
+                                        font.pixelSize: Theme.smallFontSize
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        visible: String(delegateItem.task.recurrenceRule || "").length > 0
+                                        text: "↻"
+                                        color: Theme.mutedText
+                                        font.pixelSize: Theme.microFontSize
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        visible: text.length > 0
+                                        text: root.priorityLabel(delegateItem.task.priority)
+                                        color: Number(delegateItem.task.priority || 0) >= 1
+                                               && Number(delegateItem.task.priority || 0) <= 4
+                                               ? Theme.danger
+                                               : Number(delegateItem.task.priority || 0) === 5
+                                                 ? Theme.warning : Theme.mutedText
+                                        font.pixelSize: Theme.microFontSize
+                                        font.weight: Font.DemiBold
+                                    }
                                 }
                                 Text {
                                     textFormat: Text.PlainText
@@ -242,6 +341,18 @@ Drawer {
                                 color: rowLoader.modelData.group === "overdue"
                                        ? Theme.danger : Theme.mutedText
                                 font.pixelSize: Theme.microFontSize
+                            }
+                            AppButton {
+                                visible: delegateItem.hovered
+                                         && !delegateItem.task.completed
+                                         && rowLoader.modelData.readOnly !== true
+                                text: "+"
+                                compact: true
+                                quiet: true
+                                toolTipText: qsTr("Add subtask")
+                                Accessible.name: qsTr("Add subtask to %1")
+                                                 .arg(String(delegateItem.task.title || ""))
+                                onClicked: root.addSubtaskRequested(delegateItem.task)
                             }
                         }
                     }

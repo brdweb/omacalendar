@@ -8,6 +8,7 @@ import OmaCalendar
 import "../components"
 import "../EventIndex.js" as EventIndex
 import "../DateRange.js" as DateRange
+import "../TaskGroups.js" as TaskGroups
 
 Item {
     id: root
@@ -34,11 +35,19 @@ Item {
     // From App.secondaryTimeLabels: a second zone's time beside each hour.
     property var secondaryTime: ({})
     property bool headerDragActive: false
+    property var tasks: []
+    property var taskLists: []
+    property bool showTasksInCalendar: true
     // A remembered vertical position from an earlier visit; negative opens at
     // the current time when today is shown, otherwise before the work day.
     property real savedScrollY: -1
     signal scrollPositionChanged(real contentY)
     signal eventActivated(var eventData)
+    signal eventContextMenuRequested(var eventData)
+    signal taskActivated(var taskData)
+    signal taskCompletionRequested(string taskId, bool completed)
+    signal taskDroppedOnTime(var taskData, date dateValue, int startMinute)
+    signal zoomRequested(int delta)
     signal dateSelected(date dateValue)
     signal createRequested(date dateValue, int startMinute, int durationMinutes)
     signal eventTimeChanged(var eventData, date dateValue,
@@ -150,7 +159,10 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: dayHeaders.bottom
-            height: 66
+            height: root.showTasksInCalendar && root.dayDates.some(function(d) {
+                return TaskGroups.dueOn(root.tasks, root.taskLists,
+                                        TaskGroups.dayKey(d)).length > 0
+            }) ? 94 : 66
             // A chip dragged out of the lane stays drawn above the timeline.
             z: root.headerDragActive ? 10 : 0
             color: Theme.darkBackground
@@ -175,6 +187,11 @@ Item {
                         required property int index
                         readonly property date dateValue: root.dayDates[index] || root.weekStart
                         readonly property var dayEvents: root.headerEventsForDate(dateValue)
+                        readonly property var dayTasks: root.showTasksInCalendar
+                                                        ? TaskGroups.dueOn(root.tasks,
+                                                                           root.taskLists,
+                                                                           TaskGroups.dayKey(dateValue))
+                                                        : []
                         Layout.preferredWidth: 0
                         Layout.minimumWidth: 0
                         Layout.fillWidth: true
@@ -224,8 +241,43 @@ Item {
                                     timeText: modelData.allDay ? "" : qsTr("multi-day")
                                     compact: true
                                     onActivated: value => root.eventActivated(value)
+                                    onContextMenuRequested: value => root.eventContextMenuRequested(value)
                                     onDragStarted: root.headerDragActive = true
                                     onDragFinished: root.headerDragActive = false
+                                }
+                            }
+                            Repeater {
+                                model: allDayColumn.dayTasks.slice(0, 1)
+                                delegate: RowLayout {
+                                    id: weekTaskRow
+                                    required property var modelData
+                                    objectName: "weekTask-" + allDayColumn.index + "-"
+                                                + String(modelData.id || "")
+                                    width: parent.width
+                                    spacing: 2
+                                    AppCheckBox {
+                                        checked: false
+                                        enabled: !TaskGroups.isReadOnly(root.taskLists,
+                                                                        weekTaskRow.modelData.listId)
+                                        Accessible.name: qsTr("Mark %1 done").arg(
+                                            String(weekTaskRow.modelData.title || ""))
+                                        onToggled: root.taskCompletionRequested(
+                                            String(weekTaskRow.modelData.id || ""), checked)
+                                    }
+                                    ItemDelegate {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 20
+                                        padding: 0
+                                        onClicked: root.taskActivated(weekTaskRow.modelData)
+                                        contentItem: Text {
+                                            textFormat: Text.PlainText
+                                            text: String(weekTaskRow.modelData.title || "")
+                                            color: Theme.text
+                                            font.pixelSize: Theme.microFontSize
+                                            verticalAlignment: Text.AlignVCenter
+                                            elide: Text.ElideRight
+                                        }
+                                    }
                                 }
                             }
                             Text {
@@ -356,6 +408,11 @@ Item {
             WheelHandler {
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 onWheel: event => {
+                    if (event.modifiers & Qt.ControlModifier) {
+                        root.zoomRequested(event.angleDelta.y > 0 ? 8 : -8)
+                        event.accepted = true
+                        return
+                    }
                     const steps = event.angleDelta.y / 120
                     weekFlick.contentY = Math.max(
                                 0, Math.min(weekFlick.contentHeight
@@ -476,7 +533,7 @@ Item {
                                 objectName: "weekTimelineDrop-" + dayTimeline.index
                                 anchors.fill: parent
                                 z: 3
-                                keys: ["omacalendar-event"]
+                                keys: ["omacalendar-event", "omacalendar-task"]
                                 readonly property int previewMinute:
                                     root.snapMinute(drag.y / root.pixelsPerHour * 60
                                                     + root.firstHour * 60)
@@ -567,6 +624,7 @@ Item {
                                     durationMinutes: durationValue
                                     pixelsPerHour: root.pixelsPerHour
                                     onActivated: value => root.eventActivated(value)
+                                    onContextMenuRequested: value => root.eventContextMenuRequested(value)
                                     onRescheduleRequested: (value, startMinute,
                                                             durationMinutes,
                                                             dayOffset) => {
@@ -712,6 +770,13 @@ Item {
     // A chip from the all-day lane dropped on a day's timeline becomes a
     // timed event there; all-day events take the default length.
     function dropOnTimeline(drop, dateValue, startMinute) {
+        const draggedTask = drop.source ? drop.source["taskData"] : null
+        if (draggedTask) {
+            taskDroppedOnTime(draggedTask, dateValue, startMinute)
+            drop.acceptProposedAction()
+            headerDragActive = false
+            return
+        }
         const draggedEvent = drop.source ? drop.source["eventData"] : null
         if (!draggedEvent || !eventEditable(draggedEvent))
             return

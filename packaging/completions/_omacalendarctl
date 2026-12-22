@@ -5,8 +5,18 @@ _omacalendarctl() {
   local -a commands
   commands=(
     'today:list today'"'"'s events'
+    'next:show the next upcoming timed event'
     'agenda:list upcoming events'
     'add:create an event from quick-add text'
+    'search:search cached events'
+    'tasks:list tasks'
+    'task-add:create a task'
+    'task-done:mark a task completed or reopen it'
+    'invitations:list pending invitations'
+    'rsvp:respond to an invitation'
+    'status:show health, sync state, conflicts, and pending operations'
+    'import:import an .ics file'
+    'export:export events to an .ics file'
     'sync:sync every account'
     'methods:list IPC methods'
     'backup:save a copy of the calendar database'
@@ -18,8 +28,25 @@ _omacalendarctl() {
     '--params-stdin[read JSON params from stdin]' \
     '--watch[print notifications after the response]' \
     '--json[print results as JSON]' \
-    '--days[days for agenda]:days:' \
-    '--calendar[calendar for add]:calendar id:' \
+    '--days[days for agenda or next]:days:' \
+    '--calendar[calendar for add/import/export]:calendar id:' \
+    '--no-reminder[do not add the default reminder on add]' \
+    '--attendee[filter search by attendee email]:email:' \
+    '--from[start date or timestamp bound]:iso:' \
+    '--to[end date or timestamp bound]:iso:' \
+    '--limit[maximum results for search]:count:' \
+    '--all[include completed tasks]' \
+    '--list[task list ID]:list id:' \
+    '--query[filter tasks by text]:text:' \
+    '--due[due date YYYY-MM-DD for task-add]:date:' \
+    '--time[due time HH:MM for task-add]:time:' \
+    '--priority[priority 0-9 for task-add]:priority:' \
+    '--repeat[RRULE string for task-add]:rrule:' \
+    '--notes[notes text for task-add]:text:' \
+    '--reopen[mark task open instead of completed]' \
+    '--scope[recurrence scope for rsvp]:scope:(series occurrence)' \
+    '--recurrence-id[occurrence ID for rsvp]:id:' \
+    '--duplicates[duplicate policy for import]:policy:(skip copy replace)' \
     '--copy-to[also copy the backup here]:path:_files' \
     '1:command:->command' \
     '*::argument:->argument'
@@ -29,6 +56,12 @@ _omacalendarctl() {
       local -a methods
       methods=(${(f)"$(omacalendarctl methods 2>/dev/null)"})
       (( ${#methods} )) && compadd -a methods
+      ;;
+    argument)
+      case ${words[1]} in
+        import|export) _files ;;
+        rsvp) (( CURRENT == 3 )) && compadd accept tentative decline ;;
+      esac
       ;;
   esac
 }

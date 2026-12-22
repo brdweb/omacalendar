@@ -162,6 +162,17 @@ QJsonValue Daemon::onSettingsSet(const QJsonObject& params, ipc::Error* error) {
     }
     return {};
   }
+  if (key == QStringLiteral("taskReminderHour")) {
+    QString rebuildError;
+    if (m_database.rebuildAllTaskReminderJobs(&rebuildError)) {
+      m_reminders.checkNow();
+    }
+  } else if (key == QStringLiteral("quietHoursEnabled") ||
+             key == QStringLiteral("quietHoursStart") ||
+             key == QStringLiteral("quietHoursEnd") ||
+             key == QStringLiteral("taskRemindersEnabled")) {
+    m_reminders.checkNow();
+  }
   return QJsonObject{
       {QStringLiteral("ok"), true},
       {QStringLiteral("key"), key},
@@ -262,21 +273,52 @@ QJsonValue Daemon::onOperationsDiscard(const QJsonObject& params, ipc::Error* er
 }
 
 QJsonValue Daemon::onRemindersList(const QJsonObject& params, ipc::Error* error) {
+  const int limit = qBound(1, params.value(QStringLiteral("limit")).toInt(100), 500);
   QString dbError;
-  const QList<ReminderJob> reminders = m_database.reminders(
-      qBound(1, params.value(QStringLiteral("limit")).toInt(100), 500), &dbError);
+  const QList<ReminderJob> reminders = m_database.reminders(limit, &dbError);
   if (!dbError.isEmpty()) {
     if (error != nullptr) {
       *error = {QStringLiteral("database_error"), dbError, false};
     }
     return {};
   }
-  QJsonArray encoded;
+  const QList<TaskReminderJob> taskReminders =
+      m_database.taskReminders(limit, &dbError);
+  if (!dbError.isEmpty()) {
+    if (error != nullptr) {
+      *error = {QStringLiteral("database_error"), dbError, false};
+    }
+    return {};
+  }
+  struct Combined {
+    QDateTime sortAt;
+    QJsonObject item;
+  };
+  QList<Combined> combined;
+  combined.reserve(reminders.size() + taskReminders.size());
   for (const ReminderJob& reminder : reminders) {
     QJsonObject item = toJson(reminder);
+    item.insert(QStringLiteral("kind"), QStringLiteral("event"));
     const Event event = m_database.event(reminder.eventId);
     item.insert(QStringLiteral("event"), toJson(event));
-    encoded.append(item);
+    const QDateTime effective =
+        reminder.snoozedUntil.isValid() ? reminder.snoozedUntil : reminder.fireAt;
+    combined.append({effective, item});
+  }
+  for (const TaskReminderJob& reminder : taskReminders) {
+    QJsonObject item = toJson(reminder);
+    const Task task = m_database.task(reminder.taskId);
+    item.insert(QStringLiteral("task"), toJson(task));
+    const QDateTime effective =
+        reminder.snoozedUntil.isValid() ? reminder.snoozedUntil : reminder.fireAt;
+    combined.append({effective, item});
+  }
+  std::stable_sort(
+      combined.begin(), combined.end(),
+      [](const Combined& a, const Combined& b) { return a.sortAt < b.sortAt; });
+  QJsonArray encoded;
+  for (qsizetype i = 0; i < combined.size() && i < limit; ++i) {
+    encoded.append(combined.at(i).item);
   }
   return QJsonObject{{QStringLiteral("reminders"), encoded},
                      {QStringLiteral("count"), encoded.size()},
@@ -288,8 +330,15 @@ QJsonValue Daemon::onRemindersSnooze(const QJsonObject& params, ipc::Error* erro
       params.value(QStringLiteral("id"))
           .toInteger(params.value(QStringLiteral("reminderId")).toInteger());
   const int minutes = params.value(QStringLiteral("minutes")).toInt();
+  const QString kind =
+      params.value(QStringLiteral("kind")).toString(QStringLiteral("event"));
   QString dbError;
-  if (id <= 0 || !m_database.snoozeReminder(id, minutes, &dbError)) {
+  const bool isTask = kind == QStringLiteral("task");
+  const bool ok =
+      id > 0 && (isTask ? m_database.snoozeTaskReminder(
+                              id, minutes, QDateTime::currentDateTimeUtc(), &dbError)
+                        : m_database.snoozeReminder(id, minutes, &dbError));
+  if (!ok) {
     if (error != nullptr) {
       *error = {
           id <= 0 ? QStringLiteral("invalid_params") : QStringLiteral("snooze_failed"),
@@ -297,8 +346,11 @@ QJsonValue Daemon::onRemindersSnooze(const QJsonObject& params, ipc::Error* erro
     }
     return {};
   }
+  m_server.broadcast(QStringLiteral("reminders.changed"),
+                     {{QStringLiteral("revision"), m_database.changeRevision()}});
   return QJsonObject{{QStringLiteral("snoozed"), true},
                      {QStringLiteral("reminderId"), id},
+                     {QStringLiteral("kind"), kind},
                      {QStringLiteral("minutes"), minutes},
                      {QStringLiteral("revision"), m_database.changeRevision()}};
 }
@@ -307,8 +359,13 @@ QJsonValue Daemon::onRemindersDismiss(const QJsonObject& params, ipc::Error* err
   const qint64 id =
       params.value(QStringLiteral("id"))
           .toInteger(params.value(QStringLiteral("reminderId")).toInteger());
+  const QString kind =
+      params.value(QStringLiteral("kind")).toString(QStringLiteral("event"));
   QString dbError;
-  if (id <= 0 || !m_database.dismissReminder(id, &dbError)) {
+  const bool isTask = kind == QStringLiteral("task");
+  const bool ok = id > 0 && (isTask ? m_database.dismissTaskReminder(id, &dbError)
+                                    : m_database.dismissReminder(id, &dbError));
+  if (!ok) {
     if (error != nullptr) {
       *error = {
           id <= 0 ? QStringLiteral("invalid_params") : QStringLiteral("dismiss_failed"),
@@ -316,8 +373,11 @@ QJsonValue Daemon::onRemindersDismiss(const QJsonObject& params, ipc::Error* err
     }
     return {};
   }
+  m_server.broadcast(QStringLiteral("reminders.changed"),
+                     {{QStringLiteral("revision"), m_database.changeRevision()}});
   return QJsonObject{{QStringLiteral("dismissed"), true},
                      {QStringLiteral("reminderId"), id},
+                     {QStringLiteral("kind"), kind},
                      {QStringLiteral("revision"), m_database.changeRevision()}};
 }
 
@@ -335,6 +395,25 @@ QJsonValue Daemon::onIcsRefresh(const QJsonObject& params, ipc::Error* error) {
   }
   return QJsonObject{{QStringLiteral("started"), true},
                      {QStringLiteral("accountId"), accountId}};
+}
+
+QJsonValue Daemon::onIcsUpdate(const QJsonObject& params, ipc::Error* error) {
+  QString accountId;
+  if (!validateRequiredString(params, QStringLiteral("accountId"), &accountId, error)) {
+    return {};
+  }
+  const QString displayName = params.value(QStringLiteral("displayName")).toString();
+  const QString url = params.value(QStringLiteral("url")).toString();
+  const int refreshSeconds = params.value(QStringLiteral("refreshSeconds")).toInt(0);
+  QString message;
+  if (!m_ics.updateSubscription(accountId, displayName, url, refreshSeconds,
+                                &message)) {
+    if (error != nullptr) {
+      *error = {QStringLiteral("ics_update_failed"), message.left(300), false};
+    }
+    return {};
+  }
+  return m_ics.status(accountId);
 }
 
 QJsonValue Daemon::onIcsStatus(const QJsonObject& params, ipc::Error*) const {

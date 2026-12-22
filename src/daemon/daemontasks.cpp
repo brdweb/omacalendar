@@ -68,6 +68,16 @@ bool applyTaskDraft(const QJsonObject& draft, Task* task, ipc::Error* error) {
   if (draft.contains(QStringLiteral("priority"))) {
     task->priority = draft.value(QStringLiteral("priority")).toInt();
   }
+  if (draft.contains(QStringLiteral("recurrenceRule"))) {
+    QString rule = draft.value(QStringLiteral("recurrenceRule")).toString().trimmed();
+    if (rule.startsWith(QStringLiteral("RRULE:"), Qt::CaseInsensitive)) {
+      rule = rule.sliced(6).trimmed();
+    }
+    task->recurrenceRule = rule;
+  }
+  if (draft.contains(QStringLiteral("parentId"))) {
+    task->parentId = draft.value(QStringLiteral("parentId")).toString().trimmed();
+  }
   return true;
 }
 
@@ -85,9 +95,52 @@ void Daemon::syncTaskList(const QString& listId) {
 }
 
 void Daemon::emitTasksChanged(const QStringList& listIds) {
+  m_reminders.tasksChanged(listIds);
   m_server.broadcast(QStringLiteral("tasks.changed"),
                      {{QStringLiteral("listIds"), QJsonArray::fromStringList(listIds)},
                       {QStringLiteral("revision"), m_database.changeRevision()}});
+}
+
+QJsonValue Daemon::onTaskListsUpsert(const QJsonObject& params, ipc::Error* error) {
+  const QJsonObject payload = params.value(QStringLiteral("list")).isObject()
+                                  ? params.value(QStringLiteral("list")).toObject()
+                                  : params;
+  TaskList list;
+  list.id = payload.value(QStringLiteral("id")).toString().trimmed();
+  list.name = payload.value(QStringLiteral("name")).toString();
+  list.color = payload.value(QStringLiteral("color")).toString();
+  if (payload.contains(QStringLiteral("enabled"))) {
+    list.enabled = payload.value(QStringLiteral("enabled")).toBool(true);
+  }
+  QString dbError;
+  if (!m_database.upsertLocalTaskList(&list, &dbError)) {
+    if (error != nullptr) {
+      *error = {QStringLiteral("task_list_rejected"), dbError, false};
+    }
+    return {};
+  }
+  emitTasksChanged({list.id});
+  return toJson(list);
+}
+
+QJsonValue Daemon::onTaskListsRemove(const QJsonObject& params, ipc::Error* error) {
+  QString listId;
+  if (!validateRequiredString(params, QStringLiteral("listId"), &listId, error)) {
+    return {};
+  }
+  QString dbError;
+  if (!m_database.removeLocalTaskList(listId, &dbError)) {
+    if (error != nullptr) {
+      *error = {dbError == QStringLiteral("Task list not found")
+                    ? QStringLiteral("not_found")
+                    : QStringLiteral("task_list_rejected"),
+                dbError, false};
+    }
+    return {};
+  }
+  emitTasksChanged({listId});
+  return QJsonObject{{QStringLiteral("removed"), true},
+                     {QStringLiteral("listId"), listId}};
 }
 
 QJsonValue Daemon::onTaskListsList(const QJsonObject&, ipc::Error* error) const {
@@ -160,6 +213,11 @@ QJsonValue Daemon::onTasksList(const QJsonObject& params, ipc::Error* error) con
     invalid(error, QStringLiteral("dueEnd must not be before dueStart"));
     return {};
   }
+  filter.searchText = params.value(QStringLiteral("query")).toString();
+  if (filter.searchText.size() > 200) {
+    invalid(error, QStringLiteral("query is too long"));
+    return {};
+  }
   const int limit =
       std::clamp(params.value(QStringLiteral("limit")).toInt(filter.limit), 1, 2000);
   filter.offset = std::max(0, params.value(QStringLiteral("offset")).toInt());
@@ -224,18 +282,53 @@ QJsonValue Daemon::onTasksUpdate(const QJsonObject& params, ipc::Error* error) {
     }
     return {};
   }
-  if (draft.contains(QStringLiteral("listId")) &&
-      draft.value(QStringLiteral("listId")).toString() != task.listId) {
-    invalid(error,
-            QStringLiteral("Moving a task to another list is not supported yet"));
-    return {};
+  const QString sourceListId = task.listId;
+  const QString requestedListId = draft.value(QStringLiteral("listId")).toString();
+  const qint64 expected =
+      params.value(QStringLiteral("expectedLocalRevision")).toInteger(-1);
+  if (draft.contains(QStringLiteral("listId")) && !requestedListId.isEmpty() &&
+      requestedListId != sourceListId) {
+    const QString oldParentId = task.parentId;
+    Task moved;
+    if (!m_database.moveLocalTask(taskId, requestedListId, expected, &moved,
+                                  &dbError)) {
+      if (error != nullptr) {
+        *error = {QStringLiteral("task_rejected"), dbError, false};
+      }
+      return {};
+    }
+    task = moved;
+    QJsonObject editedDraft = draft;
+    editedDraft.remove(QStringLiteral("listId"));
+    if (editedDraft.contains(QStringLiteral("parentId")) &&
+        editedDraft.value(QStringLiteral("parentId")).toString().trimmed() ==
+            oldParentId) {
+      editedDraft.remove(QStringLiteral("parentId"));
+    }
+    if (!applyTaskDraft(editedDraft, &task, error)) {
+      return {};
+    }
+    Task nextRecurring;
+    if (!m_database.saveLocalTask(&task, -1, &dbError, &nextRecurring)) {
+      if (error != nullptr) {
+        *error = {QStringLiteral("task_rejected"), dbError, false};
+      }
+      return {};
+    }
+    emitTasksChanged({sourceListId, task.listId});
+    syncTaskList(sourceListId);
+    syncTaskList(task.listId);
+    QJsonObject result = toJson(task);
+    if (!nextRecurring.id.isEmpty()) {
+      result.insert(QStringLiteral("nextTask"), toJson(nextRecurring));
+    }
+    return result;
   }
   if (!applyTaskDraft(draft, &task, error)) {
     return {};
   }
-  const qint64 expected =
-      params.value(QStringLiteral("expectedLocalRevision")).toInteger(-1);
-  if (!m_database.saveLocalTask(&task, expected, &dbError)) {
+  Task nextRecurring;
+  if (!m_database.saveLocalTask(&task, expected, &dbError, &nextRecurring)) {
     if (error != nullptr) {
       *error = {QStringLiteral("task_rejected"), dbError, false};
     }
@@ -243,7 +336,42 @@ QJsonValue Daemon::onTasksUpdate(const QJsonObject& params, ipc::Error* error) {
   }
   emitTasksChanged({task.listId});
   syncTaskList(task.listId);
-  return toJson(task);
+  QJsonObject result = toJson(task);
+  if (!nextRecurring.id.isEmpty()) {
+    result.insert(QStringLiteral("nextTask"), toJson(nextRecurring));
+  }
+  return result;
+}
+
+QJsonValue Daemon::onTasksMove(const QJsonObject& params, ipc::Error* error) {
+  QString taskId;
+  QString targetListId;
+  if (!validateRequiredString(params, QStringLiteral("taskId"), &taskId, error) ||
+      !validateRequiredString(params, QStringLiteral("targetListId"), &targetListId,
+                              error)) {
+    return {};
+  }
+  QString dbError;
+  const Task existing = m_database.task(taskId, &dbError);
+  if (existing.id.isEmpty()) {
+    if (error != nullptr) {
+      *error = {QStringLiteral("not_found"), dbError, false};
+    }
+    return {};
+  }
+  const qint64 expected =
+      params.value(QStringLiteral("expectedLocalRevision")).toInteger(-1);
+  Task moved;
+  if (!m_database.moveLocalTask(taskId, targetListId, expected, &moved, &dbError)) {
+    if (error != nullptr) {
+      *error = {QStringLiteral("task_rejected"), dbError, false};
+    }
+    return {};
+  }
+  emitTasksChanged({existing.listId, moved.listId});
+  syncTaskList(existing.listId);
+  syncTaskList(moved.listId);
+  return toJson(moved);
 }
 
 QJsonValue Daemon::onTasksRemove(const QJsonObject& params, ipc::Error* error) {
@@ -275,6 +403,14 @@ void Daemon::registerTaskHandlers() {
                            [this](const QJsonObject& params, ipc::Error* error) {
                              return onTaskListsList(params, error);
                            });
+  m_router.registerHandler(QStringLiteral("taskLists.upsert"),
+                           [this](const QJsonObject& params, ipc::Error* error) {
+                             return onTaskListsUpsert(params, error);
+                           });
+  m_router.registerHandler(QStringLiteral("taskLists.remove"),
+                           [this](const QJsonObject& params, ipc::Error* error) {
+                             return onTaskListsRemove(params, error);
+                           });
   m_router.registerHandler(QStringLiteral("taskLists.setEnabled"),
                            [this](const QJsonObject& params, ipc::Error* error) {
                              return onTaskListsSetEnabled(params, error);
@@ -290,6 +426,10 @@ void Daemon::registerTaskHandlers() {
   m_router.registerHandler(QStringLiteral("tasks.update"),
                            [this](const QJsonObject& params, ipc::Error* error) {
                              return onTasksUpdate(params, error);
+                           });
+  m_router.registerHandler(QStringLiteral("tasks.move"),
+                           [this](const QJsonObject& params, ipc::Error* error) {
+                             return onTasksMove(params, error);
                            });
   m_router.registerHandler(QStringLiteral("tasks.remove"),
                            [this](const QJsonObject& params, ipc::Error* error) {

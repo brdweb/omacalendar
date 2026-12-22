@@ -159,6 +159,16 @@ QUrl taskResourceUrl(const QString& taskListId, const QString& taskId) {
   return QUrl(path);
 }
 
+QUrl taskCreateRequestUrl(const QString& taskListId, const QString& parentTaskId) {
+  QUrl url = taskResourceUrl(taskListId);
+  if (!parentTaskId.isEmpty()) {
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("parent"), parentTaskId);
+    url.setQuery(query);
+  }
+  return url;
+}
+
 QUrl tasksRequestUrl(const QString& taskListId, const QString& pageToken) {
   QUrl url = taskResourceUrl(taskListId);
   QUrlQuery query;
@@ -475,8 +485,10 @@ void GoogleClient::listTasks(const QString& accountId, const QString& taskListId
 }
 
 void GoogleClient::createTask(const QString& accountId, const QString& taskListId,
-                              const QJsonObject& task, Callback callback) {
-  request(accountId, QByteArrayLiteral("POST"), taskResourceUrl(taskListId), task, {},
+                              const QJsonObject& task, Callback callback,
+                              const QString& parentTaskId) {
+  request(accountId, QByteArrayLiteral("POST"),
+          taskCreateRequestUrl(taskListId, parentTaskId), task, {},
           std::move(callback));
 }
 

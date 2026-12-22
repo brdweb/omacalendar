@@ -157,6 +157,11 @@ Daemon::Daemon(QObject* parent)
     m_server.broadcast(QStringLiteral("reminders.changed"),
                        {{QStringLiteral("revision"), m_database.changeRevision()}});
   });
+  connect(&m_reminders, &ReminderScheduler::taskCompletedFromNotification, this,
+          [this](const QString& listId) {
+            emitTasksChanged({listId});
+            syncTaskList(listId);
+          });
 }
 
 bool Daemon::start(QString* errorMessage, const qintptr socketDescriptor) {
@@ -411,6 +416,10 @@ void Daemon::registerHandlers() {
   m_router.registerHandler(QStringLiteral("ics.refresh"),
                            [this](const QJsonObject& params, ipc::Error* error) {
                              return onIcsRefresh(params, error);
+                           });
+  m_router.registerHandler(QStringLiteral("ics.update"),
+                           [this](const QJsonObject& params, ipc::Error* error) {
+                             return onIcsUpdate(params, error);
                            });
   m_router.registerHandler(QStringLiteral("ics.status"),
                            [this](const QJsonObject& params, ipc::Error* error) {

@@ -424,6 +424,16 @@ ScrollView {
                             tone: "neutral"
                         }
                         AppButton {
+                            objectName: "renameLocalCalendar-"
+                                        + String(calendarCard.modelData.id || "")
+                            visible: tab.drawer.calendarIsLocal(calendarCard.modelData)
+                            text: qsTr("Rename")
+                            compact: true
+                            quiet: true
+                            onClicked: tab.drawer.renameCalendarDialogRef.openFor(
+                                           calendarCard.modelData)
+                        }
+                        AppButton {
                             objectName: "deleteLocalCalendar-"
                                         + String(calendarCard.modelData.id || "")
                             visible: tab.drawer.calendarCanBeDeleted(
@@ -507,6 +517,82 @@ ScrollView {
                                                      "colorOverride",
                                                      colorValue)
                         }
+                    }
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            SectionLabel { Layout.fillWidth: true; text: qsTr("TASK LISTS") }
+            AppButton {
+                objectName: "newLocalTaskListButton"
+                iconText: "+"
+                text: qsTr("New local list")
+                compact: true
+                onClicked: tab.drawer.taskListDialogRef.openNew()
+            }
+        }
+        Repeater {
+            model: tab.drawer.taskLists || []
+            delegate: Rectangle {
+                id: taskListCard
+                required property var modelData
+                readonly property bool isLocal:
+                    String((modelData.capabilities || {}).provider || "") === "local"
+                    || String(modelData.accountId || "") === "local-account"
+                Layout.fillWidth: true
+                implicitHeight: taskListRow.implicitHeight + 20
+                radius: Theme.radiusLG
+                color: Theme.background
+                border.color: Theme.border
+                RowLayout {
+                    id: taskListRow
+                    anchors.fill: parent
+                    anchors.margins: Theme.spacingSM
+                    spacing: Theme.spacingSM
+                    AppCheckBox {
+                        checked: taskListCard.modelData.enabled !== false
+                        Accessible.name: qsTr("Show %1").arg(
+                                             String(taskListCard.modelData.name || ""))
+                        onToggled: tab.drawer.setTaskListEnabledRequested(
+                                       String(taskListCard.modelData.id || ""), checked)
+                    }
+                    Rectangle {
+                        Layout.preferredWidth: 10
+                        Layout.preferredHeight: 10
+                        radius: 5
+                        color: taskListCard.modelData.color || Theme.success
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: String(taskListCard.modelData.name || qsTr("Tasks"))
+                        color: Theme.text
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+                    StatusBadge {
+                        visible: String(taskListCard.modelData.id || "") === "local-tasks"
+                        text: qsTr("Built in")
+                        tone: "neutral"
+                    }
+                    AppButton {
+                        visible: taskListCard.isLocal
+                        text: qsTr("Edit")
+                        compact: true
+                        quiet: true
+                        onClicked: tab.drawer.taskListDialogRef.openExisting(
+                                       taskListCard.modelData)
+                    }
+                    AppButton {
+                        visible: taskListCard.isLocal
+                                 && String(taskListCard.modelData.id || "") !== "local-tasks"
+                        text: qsTr("Delete")
+                        compact: true
+                        quiet: true
+                        destructive: true
+                        onClicked: tab.drawer.taskListRemoveConfirmRef.openFor(
+                                       taskListCard.modelData)
                     }
                 }
             }

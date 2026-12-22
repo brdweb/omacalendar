@@ -121,15 +121,36 @@ resolved exactly as `settings.get` resolves it. Clients find it in
 clients fall back to `settings.get`.
 
 Settings are free-form JSON values keyed by name; the daemon stores any key and
-validates only `defaultCalendarId`. The desktop app reads its display
-preferences in one `settings.getMany`. App 2.1 adds three keys, which need no
-daemon change and are ignored by older apps: `hideWeekends` (boolean, default
-`false`: leave Saturday and Sunday out of the week and month views),
-`hideDeclined` (boolean, default `false`: hide events whose `self` attendee
-declined), and `weekViewDays` (integer 2 to 7, default 7: 7 shows the whole
-week, fewer shows that many days from the selected date). `firstDayOfWeek`
-(0 follows the system locale, otherwise 1 = Monday to 7 = Sunday) now also
-accepts 6, Saturday, from the settings UI.
+validates only `defaultCalendarId`. The desktop app reads its display preferences in one
+`settings.getMany`. App 2.1 adds three keys, which need no daemon change and are
+ignored by older apps: `hideWeekends` (boolean, default `false`: leave Saturday
+and Sunday out of the week and month views), `hideDeclined` (boolean, default
+`false`: hide events whose `self` attendee declined), and `weekViewDays`
+(integer 2 to 7, default 7: 7 shows the whole week, fewer shows that many days
+from the selected date). `firstDayOfWeek` (0 follows the system locale,
+otherwise 1 = Monday to 7 = Sunday) now also accepts 6, Saturday, from the
+settings UI.
+
+Unreleased additive preference keys (also stored via `settings.set` /
+`settings.getMany`):
+
+- `customConferenceUrlTemplate` (string, optional): template for generating a
+  video-call link (such as Jitsi) from the event editor.
+- `quietHoursEnabled` (boolean), `quietHoursStart` (integer hour 0–23),
+  `quietHoursEnd` (integer hour 0–23): mute non-urgent reminder notifications
+  during quiet hours; deferred calendars flush once quiet hours end.
+- `taskRemindersEnabled` (boolean), `taskReminderHour` (integer hour 0–23):
+  enable due-task reminders and set the local hour used for date-only tasks;
+  changing `taskReminderHour` rebuilds task reminder jobs.
+- `showTasksInCalendar` (boolean): show checkable due tasks in Day, Week, and
+  Month views.
+- `timelineZoom` (integer 36–120, default 60): pixels per hour in Day and Week
+  views.
+- `eventTemplates` (JSON array): reusable event presets managed in the editor
+  and settings.
+
+For device-only calendars, `calendars.updatePreferences` also accepts `name`
+to rename the local calendar.
 
 App 2.1 also keeps the reminder a new event starts with in three keys, which
 need no daemon change and are ignored by older apps:
@@ -290,7 +311,9 @@ silently discard the source event.
 ### Tasks
 
 - `taskLists.list`, `taskLists.setEnabled`
+- `taskLists.upsert`, `taskLists.remove` *(unreleased additive, advertised via `system.info` `methods`)*
 - `tasks.list`, `tasks.create`, `tasks.update`, `tasks.remove`
+- `tasks.move` *(unreleased additive, advertised via `system.info` `methods`)*
 
 These methods were added in IPC 2.2. Every installation has the device-only list `local-tasks`. CalDAV
 collections whose `supported-calendar-component-set` includes `VTODO` appear as
@@ -330,6 +353,21 @@ lists.
 - Every change broadcasts `tasks.changed` with `listIds` and `revision`
   (topic family `tasks`).
 
+Unreleased additive task methods and fields (keeping `protocolMinor: 3` until
+the next release):
+
+- `taskLists.upsert` creates or updates a device-only task list (`{list}`), and
+  `taskLists.remove` removes a custom device-only list (`{listId}`).
+- `tasks.list` accepts optional `query` (max 200 characters) for case-insensitive
+  substring search across task title and notes.
+- `tasks.create` and `tasks.update` accept `recurrenceRule` (`RRULE` string)
+  and `parentId` (validated against cycles). Completing a recurring task spawns
+  the next occurrence and returns it as `nextTask` (decrementing `COUNT=N` when
+  present).
+- `tasks.move` takes `{taskId, targetListId, expectedLocalRevision?}` to move a
+  task across lists; `tasks.update` with a different `listId` performs the move
+  followed by the field update and returns `nextTask` when applicable.
+
 ### Conflicts and durable operations
 
 - `conflicts.list`, `conflicts.resolve`
@@ -344,13 +382,29 @@ deletion recreates the event with a new provider identity.
 
 - `reminders.list`, `reminders.snooze`, `reminders.dismiss`
 
+Unreleased additive reminder behavior (keeping `protocolMinor: 3` until the next
+release):
+
+- `reminders.list` returns both event and task reminder jobs sorted by
+  effective fire time (`snoozedUntil` if set, else `fireAt`), tagging each item
+  with `kind` (`"event"` or `"task"`) and the corresponding `event` or `task`
+  DTO.
+- `reminders.snooze` and `reminders.dismiss` accept `reminderId` (or `id`) and
+  optional `kind` (`"event"` default, or `"task"`). Both broadcast
+  `reminders.changed` with `{revision}`.
+
 ### Synchronization and ICS
 
 - `sync.all`, `sync.account`, `sync.calendar`, `sync.status`,
   `sync.setInteractive`
 - `ics.refresh`, `ics.status`
+- `ics.update` *(unreleased additive, advertised via `system.info` `methods`)*
 - `import.preview`, `import.commit`
 - `export.create`, `export.run`
+
+`ics.update` takes `{accountId, displayName?, url?, refreshSeconds?}` to edit an
+existing ICS subscription's display name, feed URL, or refresh interval, and
+returns the updated `ics.status` entry (or `ics_update_failed`).
 
 `sync.setInteractive` (added in IPC 2.2): a desktop client sends `{"interactive": true}` while its window
 is active and `false` when it is not; it returns `interactive`,

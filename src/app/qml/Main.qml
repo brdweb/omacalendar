@@ -12,6 +12,7 @@ import "CalendarVisibility.js" as CalendarVisibility
 import "DateRange.js" as DateRange
 import "EventIndex.js" as EventIndex
 import "EventClipboard.js" as EventClipboard
+import "ReminderDefaults.js" as ReminderDefaults
 import "TaskGroups.js" as TaskGroups
 
 ApplicationWindow {
@@ -120,6 +121,12 @@ ApplicationWindow {
                                          || preferences.hideWeekends === "true"
     readonly property bool hideDeclined: preferences.hideDeclined === true
                                          || preferences.hideDeclined === "true"
+    readonly property bool showTasksInCalendar: !(preferences.showTasksInCalendar === false
+                                                  || preferences.showTasksInCalendar === "false")
+    readonly property int timelineZoom: Math.max(36, Math.min(120,
+        Number(preferences.timelineZoom || 60)))
+    readonly property var eventTemplates: Array.isArray(preferences.eventTemplates)
+                                          ? preferences.eventTemplates : []
     readonly property int weekViewDays: DateRange.weekViewDayCount(preferences.weekViewDays)
     // "Week", "Work week" or "3 days": what the week view shows.
     readonly property string weekViewLabel: weekViewDays < 7
@@ -468,7 +475,8 @@ ApplicationWindow {
                                     events: window.visibleEvents
                                     selectedEventReference: window.selectedEventReference
                                     timeFormat: String(window.preferences.timeFormat || "system")
-                                    onEventActivated: value => window.openEvent(value)
+                                    onEventActivated: value => window.openEventPopover(value)
+                                    onEventContextMenuRequested: value => eventContextMenu.openFor(value)
                                     onCreateRequested: dateValue => editor.openNew(dateValue, 540)
                                     onDateSelected: dateValue => window.selectDate(dateValue)
                                     tasks: window.tasksAvailable ? window.taskItems : []
@@ -493,10 +501,21 @@ ApplicationWindow {
                                     workDayStart: Number(window.preferences.workDayStart || 8)
                                     secondaryTime: window.secondaryTime
                                     workDayEnd: Number(window.preferences.workDayEnd || 18)
+                                    pixelsPerHour: window.timelineZoom
                                     defaultDurationMinutes:
                                         Number(window.preferences.defaultDuration || 60)
                                     timeFormat: String(window.preferences.timeFormat || "system")
-                                    onEventActivated: value => window.openEvent(value)
+                                    tasks: window.tasksAvailable ? window.taskItems : []
+                                    taskLists: window.taskLists
+                                    showTasksInCalendar: window.showTasksInCalendar
+                                    onEventActivated: value => window.openEventPopover(value)
+                                    onEventContextMenuRequested: value => eventContextMenu.openFor(value)
+                                    onTaskActivated: task => taskEditor.openExisting(task)
+                                    onTaskCompletionRequested: (taskId, completed) =>
+                                        window.callApp("setTaskCompleted", [taskId, completed])
+                                    onTaskDroppedOnTime: (taskData, dateValue, startMinute) =>
+                                        window.scheduleTaskAt(taskData, dateValue, startMinute)
+                                    onZoomRequested: delta => window.zoomTimeline(delta)
                                     onCreateRequested: (dateValue, startMinute,
                                                         durationMinutes) =>
                                                            editor.openNew(dateValue, startMinute,
@@ -529,10 +548,21 @@ ApplicationWindow {
                                     workDayStart: Number(window.preferences.workDayStart || 8)
                                     secondaryTime: window.secondaryTime
                                     workDayEnd: Number(window.preferences.workDayEnd || 18)
+                                    pixelsPerHour: window.timelineZoom
                                     defaultDurationMinutes:
                                         Number(window.preferences.defaultDuration || 60)
                                     timeFormat: String(window.preferences.timeFormat || "system")
-                                    onEventActivated: value => window.openEvent(value)
+                                    tasks: window.tasksAvailable ? window.taskItems : []
+                                    taskLists: window.taskLists
+                                    showTasksInCalendar: window.showTasksInCalendar
+                                    onEventActivated: value => window.openEventPopover(value)
+                                    onEventContextMenuRequested: value => eventContextMenu.openFor(value)
+                                    onTaskActivated: task => taskEditor.openExisting(task)
+                                    onTaskCompletionRequested: (taskId, completed) =>
+                                        window.callApp("setTaskCompleted", [taskId, completed])
+                                    onTaskDroppedOnTime: (taskData, dateValue, startMinute) =>
+                                        window.scheduleTaskAt(taskData, dateValue, startMinute)
+                                    onZoomRequested: delta => window.zoomTimeline(delta)
                                     onDateSelected: dateValue => {
                                         window.selectDate(dateValue)
                                         window.setView("day")
@@ -566,7 +596,14 @@ ApplicationWindow {
                                     showWeekNumbers: window.showWeekNumbers
                                     hideWeekends: window.hideWeekends
                                     timeFormat: String(window.preferences.timeFormat || "system")
-                                    onEventActivated: value => window.openEvent(value)
+                                    tasks: window.tasksAvailable ? window.taskItems : []
+                                    taskLists: window.taskLists
+                                    showTasksInCalendar: window.showTasksInCalendar
+                                    onEventActivated: value => window.openEventPopover(value)
+                                    onEventContextMenuRequested: value => eventContextMenu.openFor(value)
+                                    onTaskActivated: task => taskEditor.openExisting(task)
+                                    onTaskCompletionRequested: (taskId, completed) =>
+                                        window.callApp("setTaskCompleted", [taskId, completed])
                                     onDateSelected: dateValue => window.selectDate(dateValue)
                                     onCreateRequested: dateValue => editor.openNew(dateValue, 540)
                                     onEventDateChanged: (value, dateValue) =>
@@ -683,16 +720,119 @@ ApplicationWindow {
         workDayEnd: Number(window.preferences.workDayEnd || 18)
         timeFormat: String(window.preferences.timeFormat || "system")
         firstDayOfWeek: window.firstDayOfWeek
+        customConferenceUrlTemplate: String(
+            window.preferences.customConferenceUrlTemplate || "")
+        eventTemplates: Array.isArray(window.preferences.eventTemplates)
+                        ? window.preferences.eventTemplates : []
         onSaveRequested: (value, options) => window.saveEvent(value, options)
         onRemoveRequested: (eventId, options) => window.removeEvent(eventId, options)
         onDuplicateRequested: value => window.duplicateEvent(value)
         onExportRequested: eventId => window.beginEventExport(eventId)
         onJoinRequested: url => App.openExternalEventUrl(url)
+        onSaveTemplateRequested: tpl => eventTemplateDialog.openFor(tpl)
+    }
+
+    EventPopover {
+        id: eventPopover
+        timeFormat: String(window.preferences.timeFormat || "system")
+        canRsvp: {
+            const cal = window.calendarFor(eventData.calendarId || "")
+            const caps = cal.capabilities || ({})
+            return caps.attendeeWrites === true || caps.provider === "google"
+        }
+        attachments: {
+            const value = window.appObject("eventAttachments")
+            return value.eventId === eventData.id
+                    && String(value.recurrenceId || "") === String(eventData.recurrenceId || "")
+                    ? (value.attachments || []) : []
+        }
+        onEditRequested: value => window.openEvent(value)
+        onJoinRequested: url => App.openExternalEventUrl(url)
+        onDuplicateRequested: value => window.duplicateEvent(value)
+        onCopyRequested: value => {
+            window.selectedEvent = value
+            window.copySelectedEvent()
+        }
+        onDeleteRequested: value => {
+            window.selectedEvent = value
+            window.requestKeyboardDelete()
+        }
+        onRsvpRequested: (value, response) => window.callApp("respondToInvitation", [
+            String(value.id || ""), response,
+            value.recurrenceId ? "occurrence" : "series",
+            String(value.recurrenceId || ""), Number(value.localRevision || 0)
+        ])
+    }
+
+    EventContextMenu {
+        id: eventContextMenu
+        writableCalendars: window.writableCalendars
+        onEditRequested: value => window.openEvent(value)
+        onJoinRequested: url => App.openExternalEventUrl(url)
+        onCopyRequested: value => {
+            window.selectedEvent = value
+            window.copySelectedEvent()
+        }
+        onCutRequested: value => {
+            window.selectedEvent = value
+            window.cutSelectedEvent()
+        }
+        onDuplicateRequested: value => window.duplicateEvent(value)
+        onExportRequested: eventId => window.beginEventExport(eventId)
+        onColorRequested: (value, color) => {
+            if (!window.eventEditable(value))
+                return
+            const updated = Object.assign({}, value, {"color": color})
+            window.submitInteractionMutation(updated, value)
+        }
+        onMoveRequested: (value, calendarId) => {
+            if (!window.eventEditable(value))
+                return
+            const updated = Object.assign({}, value, {"calendarId": calendarId})
+            window.saveEvent(updated, {
+                "expectedLocalRevision": Number(value.localRevision || 0),
+                "recurrenceScope": value.recurrenceId ? "occurrence" : "series",
+                "guestNotificationPolicy": "none",
+                "sourceCalendarId": String(value.calendarId || ""),
+                "recurrenceId": String(value.recurrenceId || "")
+            })
+        }
+        onDeleteRequested: value => {
+            window.selectedEvent = value
+            window.requestKeyboardDelete()
+        }
+    }
+
+    GoToDateDialog {
+        id: goToDateDialog
+        firstDayOfWeek: window.firstDayOfWeek
+        parseDateText: text => App.parseQuickAdd(text)
+        onDateChosen: dateValue => window.selectDate(dateValue)
+    }
+
+    CommandPaletteDialog {
+        id: commandPalette
+        commands: window.buildPaletteCommands()
+        onCommandTriggered: command => {
+            if (command && typeof command.action === "function")
+                command.action()
+        }
+    }
+
+    EventTemplateDialog {
+        id: eventTemplateDialog
+        onTemplateSaved: tpl => {
+            const next = window.eventTemplates.slice()
+            next.push(tpl)
+            window.callApp("setPreference", ["eventTemplates", next])
+            window.announce(qsTr("Saved template %1").arg(tpl.name || ""))
+        }
     }
 
     QuickAddDialog {
         id: quickAdd
         onDraftAccepted: draft => editor.openDraft(draft, App.selectedDate)
+        onSaveNowRequested: (draft, asTask) => window.saveQuickAdd(draft, asTask)
     }
 
     MutationConfirmationDialog {
@@ -749,30 +889,51 @@ ApplicationWindow {
         tasks: window.taskItems
         taskLists: window.taskLists
         today: window.todayDate
+        timeFormat: String(window.preferences.timeFormat || "system")
         onCreateRequested: task => window.callApp("createTask", [task])
         onCompletionRequested: (taskId, completed) =>
                                    window.callApp("setTaskCompleted", [taskId, completed])
         onEditRequested: task => taskEditor.openExisting(task)
+        onAddSubtaskRequested: parentTask => taskEditor.openNew(
+            String(parentTask.listId || ""), String(parentTask.dueDate || ""),
+            String(parentTask.id || ""))
     }
 
     TaskEditor {
         id: taskEditor
         taskLists: window.taskLists
+        allTasks: window.taskItems
         firstDayOfWeek: window.firstDayOfWeek
+        timeFormat: String(window.preferences.timeFormat || "system")
         onSaveRequested: task => window.callApp(task.id ? "updateTask" : "createTask",
                                                 [task])
         onRemoveRequested: taskId => window.callApp("removeTask", [taskId])
+        onScheduleOnCalendarRequested: taskData => {
+            const targetDate = taskData.dueDate
+                    ? new Date(String(taskData.dueDate) + "T00:00:00")
+                    : App.selectedDate
+            editor.openDraft({
+                "title": String(taskData.title || ""),
+                "date": Qt.formatDate(targetDate, "yyyy-MM-dd"),
+                "startMinute": 540,
+                "durationMinutes": Number(window.preferences.defaultDuration || 60)
+            }, App.selectedDate)
+        }
     }
 
     ActivityPanel {
         id: activityPanel
         mode: "search"
         searchResults: window.searchResults
+        tasks: window.taskItems
+        taskLists: window.taskLists
+        reminders: window.appList("reminders")
         invitations: window.invitations
         conflicts: window.conflicts
         operations: window.operations
         searchResultsModel: App.connected
                             ? window.appValue("searchResultsModel", null) : null
+        remindersModel: window.appValue("remindersModel", null)
         invitationsModel: window.appValue("invitationsModel", null)
         conflictsModel: window.appValue("conflictsModel", null)
         operationsModel: window.appValue("operationsModel", null)
@@ -785,7 +946,14 @@ ApplicationWindow {
         firstDayOfWeek: window.firstDayOfWeek
         onSearchRequested: (query, filters) => window.search(query, filters)
         onEventActivated: value => window.openEvent(value)
+        onTaskActivated: task => taskEditor.openExisting(task)
         onResultJumpRequested: value => window.jumpToEvent(value)
+        onRemindersRequested: window.callApp("loadReminders", [])
+        onReminderSnoozeRequested: (reminderId, minutes, kind) =>
+            window.callApp("snoozeReminder", [reminderId, minutes, kind])
+        onReminderDismissRequested: (reminderId, kind) =>
+            window.callApp("dismissReminder", [reminderId, kind])
+        onJoinRequested: url => App.openExternalEventUrl(url)
         onInvitationResponseRequested: (invitationId, recurrenceId,
                                         expectedLocalRevision, response,
                                         recurrenceScope) =>
@@ -820,6 +988,8 @@ ApplicationWindow {
         accounts: App.accounts
         calendars: App.calendars
         calendarSets: window.calendarSets
+        taskLists: window.taskLists
+        icsSubscriptions: window.appObject("icsSubscriptions")
         accountsModel: window.appValue("accountsModel", null)
         calendarsModel: window.appValue("calendarsModel", null)
         calendarSetsModel: window.appValue("calendarSetsModel", null)
@@ -860,13 +1030,25 @@ ApplicationWindow {
                                              window.callApp("addLocalCalendar",
                                                             [name, color,
                                                              muteAlerts])
+        onRenameLocalCalendarRequested: (calendarId, name) =>
+            window.callApp("renameLocalCalendar", [calendarId, name])
         onRemoveCalendarRequested: calendarId => App.removeCalendar(calendarId)
-        onAddIcsSubscriptionRequested: (url, username, password, displayName) =>
+        onAddIcsSubscriptionRequested: (url, username, password, displayName, refreshSeconds) =>
                                                window.callApp("addIcsSubscription",
                                                               [{"url": url,
                                                                 "username": username,
                                                                 "password": password,
-                                                                "displayName": displayName}])
+                                                                "displayName": displayName,
+                                                                "refreshSeconds": refreshSeconds}])
+        onUpdateIcsSubscriptionRequested: config =>
+            window.callApp("updateIcsSubscription", [config])
+        onLoadIcsSubscriptionsRequested: window.callApp("loadIcsSubscriptions", [])
+        onUpsertLocalTaskListRequested: list =>
+            window.callApp("upsertLocalTaskList", [list])
+        onRemoveLocalTaskListRequested: listId =>
+            window.callApp("removeLocalTaskList", [listId])
+        onSetTaskListEnabledRequested: (listId, enabled) =>
+            window.callApp("setTaskListEnabled", [listId, enabled])
         onRemoveAccountRequested: (accountId, removeCachedData) => {
             if (!window.callApp("removeAccountWithOptions",
                                 [accountId, removeCachedData]))
@@ -914,6 +1096,7 @@ ApplicationWindow {
 
     IcsExportDialog {
         id: icsExportDialog
+        firstDayOfWeek: window.firstDayOfWeek
         calendarSets: window.calendarSets
         localWritableCalendars: window.localWritableCalendars
         activeCalendarSetIndex: window.calendarSetIndex(window.activeCalendarSetId)
@@ -930,6 +1113,7 @@ ApplicationWindow {
 
     PdfExportDialog {
         id: pdfExportDialog
+        firstDayOfWeek: window.firstDayOfWeek
         onOptionsChosen: options => {
             const title = window.printTitle()
             window.pendingPdfOptions = Object.assign({}, options, {
@@ -1030,6 +1214,9 @@ ApplicationWindow {
         onImportRequested: importIcsFileDialog.open()
         onQuitRequested: Qt.quit()
         onHelpRequested: shortcutHelp.open()
+        onGoToDateRequested: goToDateDialog.openEmpty()
+        onCommandPaletteRequested: commandPalette.openEmpty()
+        onZoomTimelineRequested: delta => window.zoomTimeline(delta)
     }
 
     ShortcutHelpDialog {
@@ -1102,10 +1289,30 @@ ApplicationWindow {
             editor.openExisting(draft)
         }
         function onOpenSectionRequested(section) {
-            if (section === "invitations")
+            if (section === "tasks")
+                window.openTasks()
+            else if (section === "invitations" || section === "conflicts"
+                     || section === "reminders" || section === "sync"
+                     || section === "search")
                 window.openActivity(section)
+            else if (section === "accounts")
+                settingsDrawer.openAccounts()
             else
                 settingsDrawer.open()
+        }
+        function onOpenQuickAddRequested() {
+            quickAdd.openEmpty()
+        }
+        function onOpenSearchRequested(query) {
+            window.openActivity("search")
+            if (query && query.length > 0)
+                window.search(query, {})
+        }
+        function onOpenDateRequested(dateValue) {
+            window.selectDate(dateValue)
+        }
+        function onOpenViewRequested(viewName) {
+            window.setView(viewName)
         }
         function onWindowActivationRequested() {
             window.showNormal()
@@ -1540,6 +1747,160 @@ ApplicationWindow {
     function openEvent(value) {
         selectedEvent = value
         editor.openExisting(value)
+    }
+
+    function openEventPopover(value) {
+        selectedEvent = value
+        if (value && value.id)
+            window.callApp("loadEventAttachments",
+                           [String(value.id), String(value.recurrenceId || "")])
+        eventPopover.openFor(value)
+    }
+
+    function scheduleTaskAt(taskData, dateValue, startMinute) {
+        editor.openDraft({
+            "title": String(taskData.title || ""),
+            "date": Qt.formatDate(dateValue, "yyyy-MM-dd"),
+            "startMinute": startMinute,
+            "durationMinutes": Number(window.preferences.defaultDuration || 60)
+        }, dateValue)
+    }
+
+    function zoomTimeline(delta) {
+        const next = delta === 0 ? 60 : Math.max(36, Math.min(120, timelineZoom + delta))
+        window.callApp("setPreference", ["timelineZoom", next])
+    }
+
+    function saveQuickAdd(draft, asTask) {
+        if (asTask) {
+            const task = {"title": String(draft.title || qsTr("Untitled task"))}
+            if (draft.date)
+                task.dueDate = String(draft.date)
+            if (draft.recurrenceRule)
+                task.recurrenceRule = String(draft.recurrenceRule)
+            window.callApp("createTask", [task])
+            return
+        }
+        let targetCalId = String(window.preferences.defaultCalendarId || "")
+        if (draft.calendarHint) {
+            const hint = String(draft.calendarHint).toLowerCase()
+            for (let i = 0; i < writableCalendars.length; ++i) {
+                if (String(writableCalendars[i].name || "").toLowerCase() === hint) {
+                    targetCalId = String(writableCalendars[i].id)
+                    break
+                }
+            }
+        }
+        if (!targetCalId && writableCalendars.length > 0)
+            targetCalId = String(writableCalendars[0].id)
+        if (!targetCalId) {
+            editor.openDraft(draft, App.selectedDate)
+            return
+        }
+        const date = draft.date ? new Date(String(draft.date) + "T00:00:00") : App.selectedDate
+        const isAllDay = draft.allDay === true && !(draft.startMinute >= 0)
+        const payload = {
+            "calendarId": targetCalId,
+            "summary": String(draft.title || qsTr("Untitled event")),
+            "location": String(draft.location || ""),
+            "allDay": isAllDay,
+            "timeKind": isAllDay ? "all_day" : "zoned",
+            "recurrenceRule": String(draft.recurrenceRule || "")
+        }
+        const reminderMin = typeof draft.reminderMinutes === "number" && draft.reminderMinutes >= 0
+                ? draft.reminderMinutes
+                : ReminderDefaults.resolve(window.preferences, targetCalId, isAllDay)
+        if (reminderMin !== ReminderDefaults.kNone && reminderMin >= 0)
+            payload.reminders = [{"method": "popup", "minutes": reminderMin}]
+        if (isAllDay) {
+            payload.startDate = Qt.formatDate(date, "yyyy-MM-dd")
+            const endDate = draft.endDate ? new Date(String(draft.endDate) + "T00:00:00")
+                                          : new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1)
+            payload.endDate = Qt.formatDate(endDate, "yyyy-MM-dd")
+        } else {
+            const startMin = draft.startMinute >= 0 ? draft.startMinute : 540
+            const duration = draft.durationMinutes > 0 ? draft.durationMinutes
+                                                       : Number(window.preferences.defaultDuration || 60)
+            const startWall = new Date(date.getFullYear(), date.getMonth(), date.getDate(),
+                                       Math.floor(startMin / 60), startMin % 60)
+            const zone = String(window.preferences.displayTimeZone || App.systemTimeZoneId || "UTC")
+            const startUtc = App.wallTimeToUtc(Qt.formatDate(startWall, "yyyy-MM-dd"),
+                                               Qt.formatTime(startWall, "HH:mm"), zone)
+            if (!startUtc) {
+                editor.openDraft(draft, App.selectedDate)
+                return
+            }
+            payload.startUtc = startUtc
+            payload.endUtc = new Date(Date.parse(startUtc) + duration * 60000).toISOString()
+            payload.startTimeZone = zone
+            payload.endTimeZone = zone
+        }
+        window.saveEvent(payload, {"recurrenceScope": "series", "guestNotificationPolicy": "none"})
+    }
+
+    function buildPaletteCommands() {
+        const list = [
+            {"group": qsTr("Actions"), "title": qsTr("New event"), "subtitle": "Ctrl+N",
+             "action": function() { editor.openNew(App.selectedDate, 540) }},
+            {"group": qsTr("Actions"), "title": qsTr("Quick add"), "subtitle": "Q",
+             "action": function() { quickAdd.openEmpty() }},
+            {"group": qsTr("Actions"), "title": qsTr("Go to date…"), "subtitle": "G",
+             "action": function() { goToDateDialog.openEmpty() }},
+            {"group": qsTr("Actions"), "title": qsTr("Go to today"), "subtitle": "T",
+             "action": function() { window.goToday() }},
+            {"group": qsTr("Actions"), "title": qsTr("Search events and tasks"), "subtitle": "Ctrl+F",
+             "action": function() { window.openActivity("search") }},
+            {"group": qsTr("Actions"), "title": qsTr("Open reminders"), "subtitle": "",
+             "action": function() { window.openActivity("reminders") }},
+            {"group": qsTr("Actions"), "title": qsTr("Open invitations"), "subtitle": "",
+             "action": function() { window.openActivity("invitations") }},
+            {"group": qsTr("Actions"), "title": qsTr("Open tasks"), "subtitle": "Ctrl+Shift+T",
+             "action": function() { window.openTasks() }},
+            {"group": qsTr("Actions"), "title": qsTr("Sync all calendars"), "subtitle": "Ctrl+R",
+             "action": function() { App.syncAll() }},
+            {"group": qsTr("Actions"), "title": qsTr("Print / Save as PDF"), "subtitle": "Ctrl+P",
+             "action": function() { window.openPrint() }},
+            {"group": qsTr("Actions"), "title": qsTr("Settings"), "subtitle": "Ctrl+,",
+             "action": function() { settingsDrawer.open() }},
+            {"group": qsTr("Views"), "title": qsTr("Agenda view"), "subtitle": "Alt+1",
+             "action": function() { window.setView("agenda") }},
+            {"group": qsTr("Views"), "title": qsTr("Day view"), "subtitle": "Alt+2",
+             "action": function() { window.setView("day") }},
+            {"group": qsTr("Views"), "title": qsTr("Week view"), "subtitle": "Alt+3",
+             "action": function() { window.setView("week") }},
+            {"group": qsTr("Views"), "title": qsTr("Month view"), "subtitle": "Alt+4",
+             "action": function() { window.setView("month") }},
+            {"group": qsTr("Views"), "title": qsTr("Year view"), "subtitle": "Alt+5",
+             "action": function() { window.setView("year") }},
+            {"group": qsTr("Display"), "title": qsTr("Toggle week numbers"), "subtitle": "",
+             "action": function() { window.callApp("setPreference", ["showWeekNumbers", !window.showWeekNumbers]) }},
+            {"group": qsTr("Display"), "title": qsTr("Toggle weekends"), "subtitle": "",
+             "action": function() { window.callApp("setPreference", ["hideWeekends", !window.hideWeekends]) }},
+            {"group": qsTr("Display"), "title": qsTr("Toggle due tasks in calendar"), "subtitle": "",
+             "action": function() { window.callApp("setPreference", ["showTasksInCalendar", !window.showTasksInCalendar]) }},
+            {"group": qsTr("Display"), "title": qsTr("Timeline density: Compact"), "subtitle": "",
+             "action": function() { window.callApp("setPreference", ["timelineZoom", 48]) }},
+            {"group": qsTr("Display"), "title": qsTr("Timeline density: Comfortable"), "subtitle": "",
+             "action": function() { window.callApp("setPreference", ["timelineZoom", 60]) }},
+            {"group": qsTr("Display"), "title": qsTr("Timeline density: Spacious"), "subtitle": "",
+             "action": function() { window.callApp("setPreference", ["timelineZoom", 80]) }}
+        ]
+        for (let i = 0; i < window.calendarSets.length; ++i) {
+            const set = window.calendarSets[i]
+            const setId = String(set.id || "")
+            list.push({"group": qsTr("Sets"), "title": String(set.name || qsTr("Calendar set")),
+                       "subtitle": "", "action": function() { window.activateCalendarSet(setId) }})
+        }
+        for (let i = 0; i < window.eventTemplates.length; ++i) {
+            const tpl = window.eventTemplates[i]
+            list.push({"group": qsTr("Templates"),
+                       "title": String(tpl.name || tpl.title || qsTr("Template")),
+                       "subtitle": "", "action": function() {
+                           editor.openNew(App.selectedDate, 540)
+                           editor.applyTemplate(tpl)
+                       }})
+        }
+        return list
     }
 
     function saveEvent(value, options) {
@@ -2076,5 +2437,7 @@ ApplicationWindow {
     function navigationShortcutsEnabled() {
         return !editor.opened && !settingsDrawer.opened && !activityPanel.opened
                && !quickAdd.opened && !tasksPanel.opened && !taskEditor.opened
+               && !eventPopover.opened && !goToDateDialog.opened
+               && !commandPalette.opened && !eventTemplateDialog.opened
     }
 }

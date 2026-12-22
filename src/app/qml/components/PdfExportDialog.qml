@@ -14,6 +14,7 @@ Dialog {
     title: qsTr("Save as PDF")
     standardButtons: Dialog.Cancel
 
+    property int firstDayOfWeek: Qt.locale().firstDayOfWeek
     property string validationError: ""
 
     signal optionsChosen(var options)
@@ -58,18 +59,20 @@ Dialog {
         spacing: Theme.spacingMD
         RowLayout {
             Layout.fillWidth: true
-            AppTextField {
+            AppDateField {
                 id: firstDateField
                 objectName: "pdfFirstDate"
                 Layout.fillWidth: true
+                firstDayOfWeek: pdfExportDialog.firstDayOfWeek
                 placeholderText: qsTr("YYYY-MM-DD")
                 accessibleName: qsTr("First day to print")
             }
             Text { textFormat: Text.PlainText; text: qsTr("to"); color: Theme.mutedText }
-            AppTextField {
+            AppDateField {
                 id: lastDateField
                 objectName: "pdfLastDate"
                 Layout.fillWidth: true
+                firstDayOfWeek: pdfExportDialog.firstDayOfWeek
                 placeholderText: qsTr("YYYY-MM-DD")
                 accessibleName: qsTr("Last day to print")
             }

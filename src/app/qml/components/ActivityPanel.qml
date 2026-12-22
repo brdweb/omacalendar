@@ -10,17 +10,31 @@ Drawer {
 
     property string mode: "search"
     property var searchResults: []
+    property var tasks: []
+    property var taskLists: []
+    property var reminders: []
     property var invitations: []
     property var conflicts: []
     property var operations: []
     property var calendars: []
     property var accounts: []
     property var searchResultsModel: null
+    property var remindersModel: null
     property var invitationsModel: null
     property var conflictsModel: null
     property var operationsModel: null
     readonly property var effectiveSearchResultsModel: searchResultsModel
                                                         || searchResults
+    readonly property var effectiveRemindersModel: remindersModel || reminders
+    readonly property var matchingTasks: {
+        const needle = searchField.text.trim().toLowerCase()
+        if (!needle)
+            return []
+        return (tasks || []).filter(function(task) {
+            return String(task.title || "").toLowerCase().indexOf(needle) >= 0
+                    || String(task.notes || "").toLowerCase().indexOf(needle) >= 0
+        }).slice(0, 20)
+    }
     readonly property var effectiveInvitationsModel: invitationsModel
                                                       || invitations
     readonly property var effectiveConflictsModel: conflictsModel || conflicts
@@ -37,8 +51,13 @@ Drawer {
 
     signal searchRequested(string query, var filters)
     signal eventActivated(var eventData)
+    signal taskActivated(var taskData)
     // A search result was chosen: show it in the calendar.
     signal resultJumpRequested(var eventData)
+    signal remindersRequested()
+    signal reminderSnoozeRequested(var reminderId, int minutes, string kind)
+    signal reminderDismissRequested(var reminderId, string kind)
+    signal joinRequested(string url)
     signal invitationResponseRequested(string invitationId, string recurrenceId,
                                         var expectedLocalRevision, string response,
                                         string recurrenceScope)
@@ -57,16 +76,20 @@ Drawer {
     dim: false
 
     onModeChanged: {
-        const modes = ["search", "invitations", "conflicts", "sync"]
+        const modes = ["search", "invitations", "reminders", "conflicts", "sync"]
         const nextIndex = modes.indexOf(mode)
         if (nextIndex >= 0)
             tabs.currentIndex = nextIndex
         else
             mode = "search"
+        if (mode === "reminders" && opened)
+            remindersRequested()
     }
     onOpened: {
         if (mode === "search")
             searchField.forceActiveFocus()
+        else if (mode === "reminders")
+            remindersRequested()
     }
 
     background: Rectangle {
@@ -113,10 +136,12 @@ Drawer {
             currentIndex: 0
             background: Rectangle { color: Theme.darkBackground }
             onCurrentIndexChanged: {
-                const modes = ["search", "invitations", "conflicts", "sync"]
+                const modes = ["search", "invitations", "reminders", "conflicts", "sync"]
                 root.mode = modes[currentIndex]
                 if (currentIndex === 0 && root.opened)
                     searchField.forceActiveFocus()
+                else if (currentIndex === 2 && root.opened)
+                    root.remindersRequested()
             }
 
             AppTabButton { text: qsTr("Search") }
@@ -124,6 +149,12 @@ Drawer {
                                                 root.effectiveInvitationsModel) > 0
                                             ? "  " + root.modelCount(
                                                 root.effectiveInvitationsModel) : "") }
+            AppTabButton {
+                objectName: "remindersTab"
+                text: qsTr("Reminders") + (root.modelCount(root.effectiveRemindersModel) > 0
+                                           ? "  " + root.modelCount(
+                                                 root.effectiveRemindersModel) : "")
+            }
             AppTabButton {
                 objectName: "conflictsTab"
                 text: qsTr("Conflicts") + (root.modelCount(root.effectiveConflictsModel) > 0
@@ -284,7 +315,7 @@ Drawer {
                             onEditRequested: value => root.eventActivated(value)
                         }
                         EmptyState {
-                            visible: searchList.count === 0
+                            visible: searchList.count === 0 && root.matchingTasks.length === 0
                             anchors.centerIn: parent
                             width: Math.min(300, parent.width - 24)
                             iconText: "⌕"
@@ -296,6 +327,52 @@ Drawer {
                                          && searchGuestFilter.text.trim().length === 0
                                          ? qsTr("Results include titles, people, notes, and locations.")
                                          : qsTr("Try fewer words or a different spelling.")
+                        }
+                    }
+
+                    SectionLabel {
+                        visible: root.matchingTasks.length > 0
+                        text: qsTr("TASKS")
+                    }
+                    ListView {
+                        objectName: "searchTaskList"
+                        visible: root.matchingTasks.length > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(180, contentHeight)
+                        clip: true
+                        spacing: Theme.spacingXS
+                        model: root.matchingTasks
+                        delegate: ItemDelegate {
+                            id: matchTaskRow
+                            required property var modelData
+                            width: ListView.view.width
+                            implicitHeight: 36
+                            onClicked: root.taskActivated(matchTaskRow.modelData)
+                            background: Rectangle {
+                                radius: Theme.radiusMD
+                                color: matchTaskRow.hovered ? Theme.surfaceAlt
+                                                            : Theme.background
+                                border.color: Theme.border
+                            }
+                            contentItem: RowLayout {
+                                spacing: Theme.spacingSM
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: String(matchTaskRow.modelData.title || "")
+                                    color: matchTaskRow.modelData.completed
+                                           ? Theme.mutedText : Theme.text
+                                    font.strikeout: matchTaskRow.modelData.completed === true
+                                    font.pixelSize: Theme.smallFontSize
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: String(matchTaskRow.modelData.dueDate || "")
+                                    color: Theme.mutedText
+                                    font.pixelSize: Theme.microFontSize
+                                }
+                            }
                         }
                     }
                 }
@@ -420,6 +497,149 @@ Drawer {
                         iconText: "◇"
                         title: qsTr("No invitations waiting")
                         description: qsTr("New invitations and changed meeting requests appear here.")
+                    }
+                }
+            }
+
+            Item {
+                ListView {
+                    id: reminderList
+                    objectName: "reminderList"
+                    anchors.fill: parent
+                    anchors.margins: Theme.spacingLG
+                    model: root.effectiveRemindersModel
+                    spacing: Theme.spacingSM
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar {}
+
+                    delegate: Rectangle {
+                        id: reminderCard
+                        required property var modelData
+                        readonly property bool isTask: String(modelData.kind || "event") === "task"
+                        readonly property var eventInfo: modelData.event || ({})
+                        readonly property var taskInfo: modelData.task || ({})
+                        readonly property string joinUrl: isTask ? "" : String(
+                            eventInfo.conferenceUrl || eventInfo.url || "")
+                        width: ListView.view.width
+                        implicitHeight: remContent.implicitHeight + 24
+                        radius: Theme.radiusLG
+                        color: Theme.background
+                        border.color: Theme.border
+
+                        ColumnLayout {
+                            id: remContent
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: Theme.spacingMD
+                            spacing: Theme.spacingSM
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: reminderCard.isTask
+                                          ? String(reminderCard.taskInfo.title || qsTr("Task"))
+                                          : String(reminderCard.eventInfo.summary
+                                                   || qsTr("Untitled event"))
+                                    color: Theme.text
+                                    font.pixelSize: Theme.fontSize
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
+                                }
+                                StatusBadge {
+                                    text: reminderCard.modelData.state === "snoozed"
+                                          ? qsTr("Snoozed")
+                                          : reminderCard.isTask ? qsTr("Task") : qsTr("Event")
+                                    tone: reminderCard.modelData.state === "snoozed"
+                                          ? "warning" : "info"
+                                }
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: {
+                                    const raw = String(reminderCard.modelData.snoozedUntil
+                                                       || reminderCard.modelData.fireAt || "")
+                                    const parsed = new Date(raw)
+                                    return isNaN(parsed.getTime())
+                                            ? raw
+                                            : Theme.dateTimeLabel(parsed, root.timeFormat)
+                                }
+                                color: Theme.mutedText
+                                font.pixelSize: Theme.smallFontSize
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spacingXS
+                                AppButton {
+                                    text: qsTr("Open")
+                                    compact: true
+                                    quiet: true
+                                    onClicked: {
+                                        if (reminderCard.isTask)
+                                            root.taskActivated(reminderCard.taskInfo)
+                                        else
+                                            root.eventActivated(reminderCard.eventInfo)
+                                    }
+                                }
+                                AppButton {
+                                    visible: reminderCard.joinUrl.length > 0
+                                    text: qsTr("Join")
+                                    compact: true
+                                    primary: true
+                                    onClicked: root.joinRequested(reminderCard.joinUrl)
+                                }
+                                AppButton {
+                                    text: qsTr("5m")
+                                    compact: true
+                                    quiet: true
+                                    toolTipText: qsTr("Snooze 5 minutes")
+                                    onClicked: root.reminderSnoozeRequested(
+                                        reminderCard.modelData.id, 5,
+                                        String(reminderCard.modelData.kind || "event"))
+                                }
+                                AppButton {
+                                    text: qsTr("15m")
+                                    compact: true
+                                    quiet: true
+                                    toolTipText: qsTr("Snooze 15 minutes")
+                                    onClicked: root.reminderSnoozeRequested(
+                                        reminderCard.modelData.id, 15,
+                                        String(reminderCard.modelData.kind || "event"))
+                                }
+                                AppButton {
+                                    text: qsTr("1h")
+                                    compact: true
+                                    quiet: true
+                                    toolTipText: qsTr("Snooze 1 hour")
+                                    onClicked: root.reminderSnoozeRequested(
+                                        reminderCard.modelData.id, 60,
+                                        String(reminderCard.modelData.kind || "event"))
+                                }
+                                Item { Layout.fillWidth: true }
+                                AppButton {
+                                    text: qsTr("Dismiss")
+                                    compact: true
+                                    quiet: true
+                                    destructive: true
+                                    onClicked: root.reminderDismissRequested(
+                                        reminderCard.modelData.id,
+                                        String(reminderCard.modelData.kind || "event"))
+                                }
+                            }
+                        }
+                    }
+
+                    EmptyState {
+                        visible: reminderList.count === 0
+                        anchors.centerIn: parent
+                        width: Math.min(300, parent.width - 24)
+                        iconText: "○"
+                        title: qsTr("No active reminders")
+                        description: qsTr("Upcoming and snoozed event and task reminders appear here.")
                     }
                 }
             }

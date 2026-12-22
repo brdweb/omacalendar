@@ -289,7 +289,13 @@ void GoogleTaskSync::sendNextWrite(const std::shared_ptr<Job>& job) {
     m_client->deleteTask(job->accountId, list.remoteId, task.remoteId, done);
   } else if (task.pendingOperation == QStringLiteral("create") ||
              task.remoteId.isEmpty()) {
-    m_client->createTask(job->accountId, list.remoteId, taskToGoogleJson(task), done);
+    QString remoteParent;
+    if (!task.parentId.isEmpty()) {
+      const Task parent = m_database->task(task.parentId);
+      remoteParent = !parent.remoteId.isEmpty() ? parent.remoteId : task.parentId;
+    }
+    m_client->createTask(job->accountId, list.remoteId, taskToGoogleJson(task), done,
+                         remoteParent);
   } else {
     m_client->updateTask(job->accountId, list.remoteId, task.remoteId,
                          taskToGoogleJson(task),

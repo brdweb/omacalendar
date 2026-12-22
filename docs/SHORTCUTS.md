@@ -18,6 +18,7 @@ work when no text field, editor or settings panel has focus.
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z, Ctrl+Y | Redo |
 | ? | Keyboard shortcuts |
+| Ctrl+K | Command palette |
 | Ctrl+Q | Quit |
 
 ## Views
@@ -25,9 +26,15 @@ work when no text field, editor or settings panel has focus.
 | Keys | Action |
 |---|---|
 | Alt+1 … Alt+5 | Agenda, day, week, month, year |
+| G, Ctrl+G | Go to date |
+| Ctrl+=, Ctrl++ | Zoom timeline in |
+| Ctrl+- | Zoom timeline out |
+| Ctrl+0 | Reset timeline zoom |
 | T | Go to today |
 | [, ] | Previous or next period |
 | Left, Right | Previous or next day |
+
+In Day and Week views, `Ctrl+Wheel` also zooms the timeline in and out.
 
 ## Events
 
