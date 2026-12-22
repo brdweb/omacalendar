@@ -6,6 +6,44 @@ Versioning once public releases begin.
 
 ## [Unreleased]
 
+### Added
+
+- Task parity and recurring tasks: due times, priorities, list visibility,
+  subtasks with cycle checks, cross-list moves, local task list CRUD, task
+  reminders, search filtering, undo/redo, and `RRULE` recurring tasks (spawning
+  `nextTask` on completion).
+- Meeting link detection for CalDAV (`CONFERENCE` and text/URL fallbacks) and
+  ICS feeds, reminder join-link fallback, and configurable custom/Jitsi
+  conference URL templates in the event editor and preferences.
+- In-app Reminders tab in the activity panel (lazy-loaded), custom relative
+  reminder offsets up to 366 days, editable/addable absolute reminders, task
+  reminders with configurable hour, and Quiet Hours deferral.
+- Consistent `AppDateField` date pickers across PDF export, ICS export, and
+  recurrence end dates; renaming local calendars; editing ICS subscription
+  display names, URLs, and refresh intervals.
+- Event popover and right-click context menu with inline metadata glyphs
+  (recurring, video call, guests) across timeline, chip, and agenda rows.
+- Time-blocking: toggleable checkable due tasks in Day, Week, and Month views,
+  dragging tasks from the Tasks panel onto Day/Week timelines, and "Schedule on
+  calendar…" from the task editor.
+- Navigation and power-user dialogs: Go to date (`G`, `Ctrl+G`), Command palette
+  (`Ctrl+K`), timeline zoom (`Ctrl+=`/`Ctrl++`, `Ctrl+-`, `Ctrl+0`, and
+  `Ctrl+Wheel`), and reusable event templates.
+- Quick-add upgrades: `#calendar`/`/calendar` hints, `!reminder` overrides,
+  `task:`/`todo:` mode toggle, extra relative phrases (`in N days/weeks/months`,
+  `+Nd`/`+Nw`, `end of month`, `day after tomorrow`, `next week/month`), and
+  Save now (`Ctrl+Enter`).
+- Expanded `omacalendarctl` (`next`, `search`, `tasks`, `task-add`, `task-done`,
+  `invitations`, `rsvp`, `status`, `import`, `export`, plus default reminder
+  parity and `--no-reminder` on `add`) with updated man page, completions, and
+  [CLI.md](docs/CLI.md).
+- Richer `omacalendar://` deep links (`quick-add`, `tasks`, `reminders`,
+  `date/YYYY-MM-DD`, `date/today`, `search?q=...`, `view/<name>`) and desktop
+  entry actions for Quick Add, Tasks, and Go to Today.
+- Optional, read-only-by-default zero-dependency Python stdio MCP server
+  (`omacalendar-mcp`, `--allow-writes` opt-in) documented in
+  [MCP.md](docs/MCP.md).
+
 ### Changed
 
 - Pin the desktop installer and `omacalendar-widgetctl` to companion widget
